@@ -1,46 +1,42 @@
 # DeskFolders
 
-A Rust-first desktop folder widget manager for Windows.
+A Rust-native Windows desktop folder widget manager.
 
-> Development snapshot / v0.1.0
+DeskFolders keeps the Windows desktop as the desktop: each folder is rendered as its own native, movable, resizable widget window. The small DeskFolders manager window is used to create folders and adjust appearance.
 
-DeskFolders is designed around small, resizable folder widgets that can be arranged on a fine invisible grid. The current application is an early native control-app prototype with light/dark/system themes, a configurable grid step, folder creation, basic folder-card interaction, and local settings persistence.
+## Current implementation
 
-## Current status
+- Native Windows GUI executable (no console window in Windows builds).
+- Folder widgets rendered as separate native windows, positioned from saved coordinates and kept above other windows.
+- Folder creation and deletion.
+- Light, dark, and system themes.
+- Configurable placement grid.
+- Settings persisted locally in the user's configuration directory.
+- Per-user installer that upgrades an existing DeskFolders installation in place.
 
-This is a **layout and interaction prototype**, not a finished desktop-widget application. The canvas is an in-app preview. Folder cards are currently laid out by the prototype UI; their saved desktop coordinates are not yet used to position independent desktop windows.
+## Installer
 
-The following capabilities are not implemented yet:
-- Independent transparent widget windows on the Windows desktop
-- Windows shortcut discovery and real drag-and-drop
-- Integration with the Windows shell
-- Expand/collapse animation and production-ready widget resizing
-
-## Tech
-
-- Rust
-- eframe / egui native desktop UI
-- JSON settings stored in the platform config directory
+Download **DeskFolders-Setup.exe** from the latest GitHub Release and run it. The installer uses a stable application ID and the same per-user install directory for every version, so installing a newer release updates the existing installation while retaining the user's settings.
 
 ## Build
 
 On Windows with the stable Rust toolchain:
 
 ```powershell
-cargo check --target x86_64-pc-windows-msvc
 cargo build --release --target x86_64-pc-windows-msvc
 ```
 
-The GitHub Actions CI workflow runs these checks on pushes to `main` and pull requests targeting `main`.
+The release workflow builds the Windows executable, packages it with Inno Setup, and publishes the installer as the release asset.
 
 ## Roadmap
 
-- [x] Rust-native application foundation
+- [x] Rust-native Windows GUI
+- [x] Hide the console window in Windows builds
+- [x] Native folder widget windows on the desktop
 - [x] Light, dark, and system themes
-- [x] Configurable snap-grid setting
-- [x] Folder creation and local settings persistence
-- [ ] Position folder cards from their saved coordinates on a canvas
-- [ ] Independent transparent desktop widget windows
-- [ ] Real Windows shortcut discovery and drag-and-drop
-- [ ] Folder expand/collapse animation
-- [ ] Widget sizing presets and per-monitor DPI support
+- [x] Configurable grid and saved folder positions
+- [x] Upgrade-capable Windows installer
+- [ ] Discover installed applications and Windows shortcuts
+- [ ] Drag-and-drop shortcuts into folder widgets
+- [ ] Expand/collapse folder contents
+- [ ] Per-monitor DPI polish and widget layout refinement
