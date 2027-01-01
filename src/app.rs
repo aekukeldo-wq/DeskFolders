@@ -1,12 +1,18 @@
-use crate::model::{load_config, save_config, AppConfig, Folder, Shortcut, ThemeMode};
+use crate::model::{load_config, save_config, AppConfig, Folder, ThemeMode, MAX_GRID_STEP, MIN_GRID_STEP};
 #[cfg(target_os = "windows")]
 use crate::desktop_layer;
-use eframe::egui::{self, Align, Layout, RichText};
-use std::{path::PathBuf, time::{Duration, Instant}};
+use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
 
 pub struct DeskFoldersApp {
     config: AppConfig,
     new_folder_name: String,
+    editing_folder_id: Option<Uuid>,
+    editing_folder_name: String,
     status: String,
     geometry_dirty: bool,
     last_geometry_save: Instant,
@@ -19,30 +25,65 @@ impl DeskFoldersApp {
             Err(error) => (AppConfig::default(), format!("Не удалось загрузить настройки: {error}")),
         };
         Self::apply_theme(&cc.egui_ctx, config.theme);
-        Self { config, new_folder_name: String::new(), status, geometry_dirty: false, last_geometry_save: Instant::now() }
+        Self {
+            config,
+            new_folder_name: String::new(),
+            editing_folder_id: None,
+            editing_folder_name: String::new(),
+            status,
+            geometry_dirty: false,
+            last_geometry_save: Instant::now(),
+        }
+    }
+
+    fn resolve_dark_mode(theme: ThemeMode) -> bool {
+        match theme {
+            ThemeMode::Dark => true,
+            ThemeMode::Light => false,
+            ThemeMode::System => {
+                #[cfg(target_os = "windows")]
+                {
+                    desktop_layer::read_windows_dark_theme().unwrap_or(true)
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    true
+                }
+            }
+        }
     }
 
     fn apply_theme(ctx: &egui::Context, theme: ThemeMode) {
-        match theme {
-            ThemeMode::Dark => ctx.set_visuals(egui::Visuals::dark()),
-            ThemeMode::Light => ctx.set_visuals(egui::Visuals::light()),
-            ThemeMode::System => ctx.set_visuals(if ctx.style().visuals.dark_mode { egui::Visuals::dark() } else { egui::Visuals::light() }),
+        if Self::resolve_dark_mode(theme) {
+            ctx.set_visuals(egui::Visuals::dark());
+        } else {
+            ctx.set_visuals(egui::Visuals::light());
         }
     }
 
     fn persist(&mut self) -> bool {
         match save_config(&self.config) {
-            Ok(()) => { self.status = "Сохранено".into(); true }
-            Err(error) => { self.status = format!("Ошибка сохранения: {error}"); false }
+            Ok(()) => {
+                self.status = "Сохранено".into();
+                true
+            }
+            Err(error) => {
+                self.status = format!("Ошибка сохранения: {error}");
+                false
+            }
         }
     }
 
     fn add_folder(&mut self) {
         let n = self.config.folders.len();
-        let step = self.config.grid_step.clamp(4.0, 128.0);
-        let x = ((48.0 + (n as f32 % 4.0) * 220.0) / step).round() * step;
-        let y = ((48.0 + (n as f32 / 4.0).floor() * 170.0) / step).round() * step;
-        let name = if self.new_folder_name.trim().is_empty() { format!("Новая папка {}", n + 1) } else { self.new_folder_name.trim().to_owned() };
+        let step = self.config.grid_step.clamp(MIN_GRID_STEP, MAX_GRID_STEP);
+        let x = ((48.0 + (n as f32 % 4.0) * 240.0) / step).round() * step;
+        let y = ((48.0 + (n as f32 / 4.0).floor() * 176.0) / step).round() * step;
+        let name = if self.new_folder_name.trim().is_empty() {
+            format!("Новая папка {}", n + 1)
+        } else {
+            self.new_folder_name.trim().to_owned()
+        };
         self.config.folders.push(Folder::new(name, x, y));
         self.new_folder_name.clear();
         let _ = self.persist();
@@ -50,18 +91,53 @@ impl DeskFoldersApp {
 
     fn launch(path: &std::path::Path) -> Result<(), String> {
         #[cfg(target_os = "windows")]
-        { desktop_layer::launch_path(path) }
+        {
+            desktop_layer::launch_path(path)
+        }
         #[cfg(not(target_os = "windows"))]
-        { std::process::Command::new("xdg-open").arg(path).spawn().map(|_| ()).map_err(|e| format!("Не удалось открыть файл: {e}")) }
+        {
+            std::process::Command::new("xdg-open")
+                .arg(path)
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| format!("Не удалось открыть файл: {e}"))
+        }
+    }
+
+    fn widget_frame(dark: bool, dragging_files: bool) -> Frame {
+        let (fill, stroke) = if dark {
+            let border = if dragging_files {
+                Color32::from_rgb(165, 195, 255)
+            } else {
+                Color32::from_rgb(135, 123, 220)
+            };
+            (Color32::from_rgba_unmultiplied(35, 38, 88, 228), border)
+        } else {
+            let border = if dragging_files {
+                Color32::from_rgb(76, 110, 245)
+            } else {
+                Color32::from_rgb(175, 178, 210)
+            };
+            (Color32::from_rgba_unmultiplied(245, 246, 252, 236), border)
+        };
+        Frame::NONE
+            .fill(fill)
+            .stroke(Stroke::new(if dragging_files { 2.0 } else { 1.2 }, stroke))
+            .corner_radius(CornerRadius::same(18))
+            .inner_margin(Margin::same(14))
     }
 
     fn desktop_widgets(&mut self, ctx: &egui::Context) {
-        let mut geometry_updates = Vec::with_capacity(self.config.folders.len());
-        let mut dropped_by_folder: Vec<(uuid::Uuid, Vec<PathBuf>)> = Vec::new();
-        let mut launch_error = None;
-        let mut attach_targets = Vec::with_capacity(self.config.folders.len());
+        let dark = Self::resolve_dark_mode(self.config.theme);
+        let text_primary = if dark { Color32::WHITE } else { Color32::from_rgb(28, 30, 48) };
+        let text_muted = if dark { Color32::from_gray(200) } else { Color32::from_gray(95) };
 
-        // Borrow the existing folder list instead of cloning every folder and all its shortcuts every frame.
+        let mut geometry_updates = Vec::with_capacity(self.config.folders.len());
+        let mut dropped_by_folder: Vec<(Uuid, Vec<PathBuf>)> = Vec::new();
+        let mut remove_shortcuts: Vec<(Uuid, PathBuf)> = Vec::new();
+        let mut launch_error = None;
+        let mut attach_ids = Vec::with_capacity(self.config.folders.len());
+
         for folder in &self.config.folders {
             let widget_id = folder.id.to_string();
             let viewport_id = egui::ViewportId::from_hash_of(folder.id);
@@ -72,77 +148,198 @@ impl DeskFoldersApp {
                 .with_min_inner_size([160.0, 100.0])
                 .with_resizable(true)
                 .with_transparent(true)
-                .with_decorations(false);
+                .with_decorations(false)
+                .with_taskbar(false);
 
-            let (rect, dropped) = ctx.show_viewport_immediate(viewport_id, builder, |widget_ctx, _class| {
-                let (outer_rect, inner_rect, dropped) = widget_ctx.input(|input| {
-                    let viewport = input.viewport();
-                    let dropped = input.raw.dropped_files.iter().filter_map(|file| file.path.clone()).collect::<Vec<_>>();
-                    (viewport.outer_rect, viewport.inner_rect, dropped)
-                });
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::NONE.fill(egui::Color32::from_rgba_unmultiplied(35, 38, 88, 224))
-                        .stroke(egui::Stroke::new(1.2_f32, egui::Color32::from_rgb(135, 123, 220)))
-                        .corner_radius(egui::CornerRadius::same(22)).inner_margin(egui::Margin::same(16)))
-                    .show(widget_ctx, |ui| {
-                        ui.vertical(|ui| {
-                            ui.heading(RichText::new(&folder.name).strong().size(19.0).color(egui::Color32::WHITE));
-                            ui.label(RichText::new("Перетащите сюда ярлыки .lnk или файлы .exe").weak().small().color(egui::Color32::LIGHT_GRAY));
-                            ui.separator();
-                            if folder.shortcuts.is_empty() && folder.items.is_empty() {
-                                ui.label(RichText::new("Папка пока пуста").weak().color(egui::Color32::from_gray(205)));
-                            }
-                            for shortcut in &folder.shortcuts {
-                                if ui.button(format!("▣  {}", shortcut.name)).clicked() {
-                                    if let Err(error) = Self::launch(&shortcut.path) { launch_error = Some(error); }
-                                }
-                            }
-                            for legacy_item in &folder.items {
-                                ui.label(RichText::new(format!("• {legacy_item}")).weak());
-                            }
+            let (rect, dropped, removed_shortcut) =
+                ctx.show_viewport_immediate(viewport_id, builder, |widget_ctx, _class| {
+                    let (outer_rect, inner_rect, dropped, hovering_files) =
+                        widget_ctx.input(|input| {
+                            let viewport = input.viewport();
+                            let dropped = input
+                                .raw
+                                .dropped_files
+                                .iter()
+                                .filter_map(|file| file.path.clone())
+                                .collect::<Vec<_>>();
+                            (
+                                viewport.outer_rect,
+                                viewport.inner_rect,
+                                dropped,
+                                !input.raw.hovered_files.is_empty(),
+                            )
                         });
-                    });
-                (outer_rect.zip(inner_rect), dropped)
-            });
+
+                    let mut removed = None;
+                    egui::CentralPanel::default()
+                        .frame(Self::widget_frame(dark, hovering_files))
+                        .show(widget_ctx, |ui| {
+                            ui.vertical(|ui| {
+                                let header = ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&folder.name)
+                                                .strong()
+                                                .size(17.0)
+                                                .color(text_primary),
+                                        )
+                                        .selectable(false),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(
+                                            RichText::new("⋮⋮")
+                                                .small()
+                                                .color(text_muted),
+                                        );
+                                    });
+                                });
+                                let drag_area = ui.interact(
+                                    header.response.rect,
+                                    ui.id().with(("drag", folder.id)),
+                                    Sense::drag(),
+                                );
+                                if drag_area.drag_started() {
+                                    widget_ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                                }
+
+                                ui.label(
+                                    RichText::new(if hovering_files {
+                                        "Отпустите, чтобы добавить"
+                                    } else {
+                                        "Перетащите .lnk, .exe или папку"
+                                    })
+                                    .weak()
+                                    .small()
+                                    .color(text_muted),
+                                );
+                                ui.separator();
+
+                                egui::ScrollArea::vertical()
+                                    .id_salt(("scroll", folder.id))
+                                    .show(ui, |ui| {
+                                        if folder.shortcuts.is_empty() && folder.items.is_empty() {
+                                            ui.label(
+                                                RichText::new("Папка пока пуста")
+                                                    .weak()
+                                                    .color(text_muted),
+                                            );
+                                        }
+                                        for shortcut in &folder.shortcuts {
+                                            let prefix = if shortcut.path.is_dir() { "📁" } else { "▣" };
+                                            ui.horizontal(|ui| {
+                                                if ui
+                                                    .button(format!("{prefix}  {}", shortcut.name))
+                                                    .on_hover_text(shortcut.path.display().to_string())
+                                                    .clicked()
+                                                {
+                                                    if let Err(error) = Self::launch(&shortcut.path) {
+                                                        launch_error = Some(error);
+                                                    }
+                                                }
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        if ui
+                                                            .small_button("×")
+                                                            .on_hover_text("Убрать ярлык")
+                                                            .clicked()
+                                                        {
+                                                            removed = Some(shortcut.path.clone());
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                        }
+                                        for legacy_item in &folder.items {
+                                            ui.label(
+                                                RichText::new(format!("• {legacy_item}"))
+                                                    .weak()
+                                                    .color(text_muted),
+                                            );
+                                        }
+                                    });
+                            });
+                        });
+                    (outer_rect.zip(inner_rect), dropped, removed)
+                });
 
             if let Some((outer, inner)) = rect {
-                geometry_updates.push((folder.id, outer.min.x, outer.min.y, inner.width(), inner.height()));
+                geometry_updates.push((
+                    folder.id,
+                    outer.min.x,
+                    outer.min.y,
+                    inner.width(),
+                    inner.height(),
+                ));
             }
-            if !dropped.is_empty() { dropped_by_folder.push((folder.id, dropped)); }
-            attach_targets.push((widget_id, folder.x, folder.y));
+            if !dropped.is_empty() {
+                dropped_by_folder.push((folder.id, dropped));
+            }
+            if let Some(path) = removed_shortcut {
+                remove_shortcuts.push((folder.id, path));
+            }
+            attach_ids.push(widget_id);
         }
 
         #[cfg(target_os = "windows")]
-        desktop_layer::attach_windows(&attach_targets);
+        desktop_layer::attach_windows(&attach_ids);
 
         for (folder_id, paths) in dropped_by_folder {
             if let Some(folder) = self.config.folders.iter_mut().find(|f| f.id == folder_id) {
+                let mut added_any = false;
                 for path in paths {
-                    if let Some(shortcut) = Shortcut::from_path(path) {
-                        if !folder.shortcuts.iter().any(|existing| existing.path == shortcut.path) {
-                            folder.shortcuts.push(shortcut);
-                        }
+                    if folder.add_shortcut(path) {
+                        added_any = true;
                     }
                 }
+                if added_any {
+                    self.geometry_dirty = true;
+                }
             }
-            self.geometry_dirty = true;
         }
-        if let Some(error) = launch_error { self.status = error; }
+
+        for (folder_id, path) in remove_shortcuts {
+            if let Some(folder) = self.config.folders.iter_mut().find(|f| f.id == folder_id) {
+                let before = folder.shortcuts.len();
+                folder.shortcuts.retain(|s| s.path != path);
+                if folder.shortcuts.len() != before {
+                    self.geometry_dirty = true;
+                }
+            }
+        }
+
+        if let Some(error) = launch_error {
+            self.status = error;
+        }
 
         let mut changed = false;
         for (id, x, y, width, height) in geometry_updates {
+            // Ignore minimized / invalid Windows coordinates (-32000, -32000).
+            if !x.is_finite() || !y.is_finite() || x < -10_000.0 || y < -10_000.0 {
+                continue;
+            }
             if let Some(folder) = self.config.folders.iter_mut().find(|f| f.id == id) {
-                if (folder.x-x).abs()>0.5 || (folder.y-y).abs()>0.5 || (folder.width-width).abs()>0.5 || (folder.height-height).abs()>0.5 {
-                    folder.x=x; folder.y=y; folder.width=width.max(160.0); folder.height=height.max(100.0); changed=true;
+                if (folder.x - x).abs() > 0.5
+                    || (folder.y - y).abs() > 0.5
+                    || (folder.width - width).abs() > 0.5
+                    || (folder.height - height).abs() > 0.5
+                {
+                    folder.x = x;
+                    folder.y = y;
+                    folder.width = width.max(160.0);
+                    folder.height = height.max(100.0);
+                    changed = true;
                 }
             }
         }
-        // Native viewport close/recreate events must not delete persistent folder data.
-        // Folder deletion is handled explicitly by the manager's Delete button.
-        if changed { self.geometry_dirty = true; }
+        if changed {
+            self.geometry_dirty = true;
+        }
 
         if self.geometry_dirty && self.last_geometry_save.elapsed() >= Duration::from_millis(700) {
-            if self.persist() { self.geometry_dirty = false; }
+            if self.persist() {
+                self.geometry_dirty = false;
+            }
             self.last_geometry_save = Instant::now();
         }
     }
@@ -155,57 +352,150 @@ impl eframe::App for DeskFoldersApp {
                 ui.heading("DeskFolders");
                 ui.label(RichText::new("ПАПКИ РАБОЧЕГО СТОЛА").weak().small());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Сохранить").clicked() { let _ = self.persist(); }
+                    if ui.button("Сохранить").clicked() {
+                        let _ = self.persist();
+                    }
                     ui.label(RichText::new(&self.status).weak().small());
                 });
             });
         });
-        egui::SidePanel::left("settings").resizable(false).exact_width(270.0).show(ctx, |ui| {
-            ui.add_space(12.0);
-            ui.label(RichText::new("РАБОЧИЙ СТОЛ").weak().small().strong());
-            ui.heading("Мои папки");
-            ui.label("Папки размещаются непосредственно на рабочем столе.");
-            ui.add_space(18.0);
-            ui.label("Создать папку");
-            ui.text_edit_singleline(&mut self.new_folder_name);
-            if ui.add_sized([ui.available_width(), 38.0], egui::Button::new("＋  Создать папку")).clicked() { self.add_folder(); }
-            ui.add_space(22.0);
-            ui.separator();
-            ui.label(RichText::new("ОФОРМЛЕНИЕ").weak().small().strong());
-            let mut theme = self.config.theme;
-            egui::ComboBox::from_id_salt("theme").selected_text(match theme { ThemeMode::Light=>"Светлая", ThemeMode::Dark=>"Тёмная", ThemeMode::System=>"Системная" }).show_ui(ui, |ui| {
-                ui.selectable_value(&mut theme, ThemeMode::System, "Системная");
-                ui.selectable_value(&mut theme, ThemeMode::Light, "Светлая");
-                ui.selectable_value(&mut theme, ThemeMode::Dark, "Тёмная");
+
+        egui::SidePanel::left("settings")
+            .resizable(false)
+            .exact_width(270.0)
+            .show(ctx, |ui| {
+                ui.add_space(12.0);
+                ui.label(RichText::new("РАБОЧИЙ СТОЛ").weak().small().strong());
+                ui.heading("Мои папки");
+                ui.label("Папки размещаются непосредственно на рабочем столе.");
+                ui.add_space(18.0);
+                ui.label("Создать папку");
+                let enter_pressed = ui
+                    .text_edit_singleline(&mut self.new_folder_name)
+                    .lost_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if enter_pressed
+                    || ui
+                        .add_sized([ui.available_width(), 38.0], egui::Button::new("＋  Создать папку"))
+                        .clicked()
+                {
+                    self.add_folder();
+                }
+                ui.add_space(22.0);
+                ui.separator();
+                ui.label(RichText::new("ОФОРМЛЕНИЕ").weak().small().strong());
+                let mut theme = self.config.theme;
+                egui::ComboBox::from_id_salt("theme")
+                    .selected_text(match theme {
+                        ThemeMode::Light => "Светлая",
+                        ThemeMode::Dark => "Тёмная",
+                        ThemeMode::System => "Системная",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut theme, ThemeMode::System, "Системная");
+                        ui.selectable_value(&mut theme, ThemeMode::Light, "Светлая");
+                        ui.selectable_value(&mut theme, ThemeMode::Dark, "Тёмная");
+                    });
+                if theme != self.config.theme {
+                    self.config.theme = theme;
+                    Self::apply_theme(ctx, theme);
+                    let _ = self.persist();
+                }
+                ui.add_space(14.0);
+                ui.label("Сетка размещения новых папок");
+                let mut step = self.config.grid_step.clamp(MIN_GRID_STEP, MAX_GRID_STEP);
+                ui.add(
+                    egui::Slider::new(&mut step, MIN_GRID_STEP..=MAX_GRID_STEP)
+                        .step_by(1.0)
+                        .suffix(" px"),
+                );
+                if (step - self.config.grid_step).abs() > f32::EPSILON {
+                    self.config.grid_step = step;
+                    let _ = self.persist();
+                }
+                ui.add_space(18.0);
+                ui.separator();
+                ui.label(RichText::new("ОТКРЫТЫЕ ПАПКИ").weak().small().strong());
+                for folder in &self.config.folders {
+                    ui.label(format!("▦  {}", folder.name));
+                }
+                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                    ui.label(
+                        RichText::new(concat!("DeskFolders • ", env!("CARGO_PKG_VERSION")))
+                            .weak()
+                            .small(),
+                    );
+                });
             });
-            if theme != self.config.theme { self.config.theme=theme; Self::apply_theme(ctx,theme); let _=self.persist(); }
-            ui.add_space(14.0);
-            ui.label("Сетка размещения новых папок");
-            let mut step=self.config.grid_step.clamp(8.0,32.0);
-            ui.add(egui::Slider::new(&mut step,8.0..=32.0).step_by(1.0).suffix(" px"));
-            if (step-self.config.grid_step).abs()>f32::EPSILON { self.config.grid_step=step; let _=self.persist(); }
-            ui.add_space(18.0);
-            ui.separator();
-            ui.label(RichText::new("ОТКРЫТЫЕ ПАПКИ").weak().small().strong());
-            for folder in &self.config.folders { ui.label(format!("▦  {}",folder.name)); }
-            ui.with_layout(Layout::bottom_up(Align::Min), |ui| { ui.label(RichText::new(concat!("DeskFolders • ",env!("CARGO_PKG_VERSION"))).weak().small()); });
-        });
+
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("Папки рабочего стола");
-            ui.label("Перетаскивайте ярлыки Windows (.lnk) и приложения (.exe) в папки на рабочем столе.");
+            ui.label("Перетаскивайте ярлыки (.lnk), приложения (.exe) и папки в виджеты на рабочем столе.");
             ui.add_space(12.0);
-            ui.label(format!("Активных папок: {}",self.config.folders.len()));
-            let mut remove_id=None;
+            ui.label(format!("Активных папок: {}", self.config.folders.len()));
+            ui.add_space(8.0);
+
+            let mut remove_id = None;
+            let mut commit_rename: Option<(Uuid, String)> = None;
+            let mut cancel_rename = false;
+            let mut start_rename: Option<(Uuid, String)> = None;
+
             for folder in &self.config.folders {
                 ui.horizontal(|ui| {
                     ui.label("▦");
-                    ui.label(RichText::new(&folder.name).strong());
-                    ui.label(RichText::new(format!("Ярлыков: {}",folder.shortcuts.len())).weak());
-                    if ui.small_button("Удалить").clicked() { remove_id=Some(folder.id); }
+                    if self.editing_folder_id == Some(folder.id) {
+                        let resp = ui.text_edit_singleline(&mut self.editing_folder_name);
+                        let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if ui.small_button("ОК").clicked() || enter {
+                            let new_name = self.editing_folder_name.trim().to_owned();
+                            if !new_name.is_empty() {
+                                commit_rename = Some((folder.id, new_name));
+                            } else {
+                                cancel_rename = true;
+                            }
+                        }
+                        if ui.small_button("Отмена").clicked() {
+                            cancel_rename = true;
+                        }
+                    } else {
+                        ui.label(RichText::new(&folder.name).strong());
+                        ui.label(RichText::new(format!("Ярлыков: {}", folder.shortcuts.len())).weak());
+                        if ui.small_button("Переименовать").clicked() {
+                            start_rename = Some((folder.id, folder.name.clone()));
+                        }
+                        if ui.small_button("Удалить").clicked() {
+                            remove_id = Some(folder.id);
+                        }
+                    }
                 });
             }
-            if let Some(id)=remove_id { self.config.folders.retain(|f|f.id!=id); let _=self.persist(); }
+
+            if let Some((id, name)) = start_rename {
+                self.editing_folder_id = Some(id);
+                self.editing_folder_name = name;
+            }
+            if let Some((id, new_name)) = commit_rename {
+                if let Some(folder) = self.config.folders.iter_mut().find(|f| f.id == id) {
+                    folder.name = new_name;
+                    let _ = self.persist();
+                }
+                self.editing_folder_id = None;
+                self.editing_folder_name.clear();
+            }
+            if cancel_rename {
+                self.editing_folder_id = None;
+                self.editing_folder_name.clear();
+            }
+            if let Some(id) = remove_id {
+                self.config.folders.retain(|f| f.id != id);
+                if self.editing_folder_id == Some(id) {
+                    self.editing_folder_id = None;
+                    self.editing_folder_name.clear();
+                }
+                let _ = self.persist();
+            }
         });
+
         self.desktop_widgets(ctx);
     }
 }

@@ -19,9 +19,18 @@ pub struct Shortcut {
 
 impl Shortcut {
     pub fn from_path(path: PathBuf) -> Option<Self> {
-        if !path.is_file() { return None; }
-        let name = path.file_stem()?.to_string_lossy().trim().to_owned();
-        if name.is_empty() { return None; }
+        if !path.exists() {
+            return None;
+        }
+        let raw_name = if path.is_dir() {
+            path.file_name()
+        } else {
+            path.file_stem().or_else(|| path.file_name())
+        }?;
+        let name = raw_name.to_string_lossy().trim().to_owned();
+        if name.is_empty() {
+            return None;
+        }
         Some(Self { name, path })
     }
 }
@@ -43,8 +52,18 @@ pub struct Folder {
     pub shortcuts: Vec<Shortcut>,
 }
 
-fn default_folder_width() -> f32 { 220.0 }
-fn default_folder_height() -> f32 { 150.0 }
+pub const DEFAULT_FOLDER_WIDTH: f32 = 220.0;
+pub const DEFAULT_FOLDER_HEIGHT: f32 = 150.0;
+pub const MIN_GRID_STEP: f32 = 8.0;
+pub const MAX_GRID_STEP: f32 = 64.0;
+
+fn default_folder_width() -> f32 {
+    DEFAULT_FOLDER_WIDTH
+}
+
+fn default_folder_height() -> f32 {
+    DEFAULT_FOLDER_HEIGHT
+}
 
 impl Folder {
     pub fn new(name: impl Into<String>, x: f32, y: f32) -> Self {
@@ -59,6 +78,17 @@ impl Folder {
             items: Vec::new(),
             shortcuts: Vec::new(),
         }
+    }
+
+    pub fn add_shortcut(&mut self, path: PathBuf) -> bool {
+        let Some(shortcut) = Shortcut::from_path(path) else {
+            return false;
+        };
+        if self.shortcuts.iter().any(|existing| existing.path == shortcut.path) {
+            return false;
+        }
+        self.shortcuts.push(shortcut);
+        true
     }
 }
 
@@ -76,15 +106,35 @@ impl Default for AppConfig {
             grid_step: 16.0,
             folders: vec![
                 Folder::new("Игры", 48.0, 48.0),
-                Folder::new("Творчество", 240.0, 48.0),
-                Folder::new("Инструменты", 432.0, 48.0),
+                Folder::new("Творчество", 288.0, 48.0),
+                Folder::new("Инструменты", 528.0, 48.0),
             ],
         }
     }
 }
 
 fn config_path() -> Option<PathBuf> {
-    ProjectDirs::from("com", "DeskFolders", "DeskFolders").map(|p| p.config_dir().join("settings.json"))
+    ProjectDirs::from("com", "DeskFolders", "DeskFolders")
+        .map(|p| p.config_dir().join("settings.json"))
+}
+
+fn normalize_config(mut config: AppConfig) -> AppConfig {
+    config.grid_step = config.grid_step.clamp(MIN_GRID_STEP, MAX_GRID_STEP);
+    for folder in &mut config.folders {
+        if !folder.x.is_finite() || folder.x < -10_000.0 {
+            folder.x = 48.0;
+        }
+        if !folder.y.is_finite() || folder.y < -10_000.0 {
+            folder.y = 48.0;
+        }
+        if !folder.width.is_finite() || folder.width < 160.0 {
+            folder.width = DEFAULT_FOLDER_WIDTH;
+        }
+        if !folder.height.is_finite() || folder.height < 100.0 {
+            folder.height = DEFAULT_FOLDER_HEIGHT;
+        }
+    }
+    config
 }
 
 pub fn load_config() -> Result<AppConfig, String> {
@@ -92,26 +142,30 @@ pub fn load_config() -> Result<AppConfig, String> {
         return Err("Не удалось определить каталог настроек".into());
     };
     let backup = path.with_extension("json.bak");
-    match fs::read_to_string(&path) {
+    let loaded = match fs::read_to_string(&path) {
         Ok(contents) => match serde_json::from_str(&contents) {
-            Ok(config) => Ok(config),
+            Ok(config) => config,
             Err(primary_error) => {
                 let backup_contents = fs::read_to_string(&backup)
                     .map_err(|_| format!("{} ({})", primary_error, path.display()))?;
-                serde_json::from_str(&backup_contents)
-                    .map_err(|backup_error| format!("Основной файл: {primary_error}; резервный файл: {backup_error}"))
+                serde_json::from_str(&backup_contents).map_err(|backup_error| {
+                    format!("Основной файл: {primary_error}; резервный файл: {backup_error}")
+                })?
             }
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             if backup.exists() {
-                let contents = fs::read_to_string(&backup).map_err(|e| format!("{} ({})", e, backup.display()))?;
-                serde_json::from_str(&contents).map_err(|e| format!("{} ({})", e, backup.display()))
+                let contents = fs::read_to_string(&backup)
+                    .map_err(|e| format!("{} ({})", e, backup.display()))?;
+                serde_json::from_str(&contents)
+                    .map_err(|e| format!("{} ({})", e, backup.display()))?
             } else {
-                Ok(AppConfig::default())
+                AppConfig::default()
             }
         }
-        Err(error) => Err(format!("{} ({})", error, path.display())),
-    }
+        Err(error) => return Err(format!("{} ({})", error, path.display())),
+    };
+    Ok(normalize_config(loaded))
 }
 
 pub fn save_config(config: &AppConfig) -> Result<(), String> {
@@ -126,12 +180,15 @@ pub fn save_config(config: &AppConfig) -> Result<(), String> {
     let had_previous = path.exists();
     if had_previous {
         if backup_path.exists() {
-            fs::remove_file(&backup_path).map_err(|e| format!("{} ({})", e, backup_path.display()))?;
+            fs::remove_file(&backup_path)
+                .map_err(|e| format!("{} ({})", e, backup_path.display()))?;
         }
         fs::rename(&path, &backup_path).map_err(|e| format!("{} ({})", e, path.display()))?;
     }
     if let Err(error) = fs::rename(&temp_path, &path) {
-        if had_previous { let _ = fs::rename(&backup_path, &path); }
+        if had_previous {
+            let _ = fs::rename(&backup_path, &path);
+        }
         let _ = fs::remove_file(&temp_path);
         return Err(format!("{} ({})", error, path.display()));
     }
@@ -147,19 +204,48 @@ mod tests {
     #[test]
     fn legacy_folder_settings_load_without_shortcuts() {
         let id = Uuid::new_v4();
-        let json = format!(r#"{{"id":"{id}","name":"Legacy","x":12.0,"y":24.0,"columns":2,"items":[]}}"#);
+        let json = format!(
+            r#"{{"id":"{id}","name":"Legacy","x":12.0,"y":24.0,"columns":2,"items":[]}}"#
+        );
         let folder: Folder = serde_json::from_str(&json).expect("legacy folder should load");
-        assert_eq!(folder.width, 220.0);
-        assert_eq!(folder.height, 150.0);
+        assert_eq!(folder.width, DEFAULT_FOLDER_WIDTH);
+        assert_eq!(folder.height, DEFAULT_FOLDER_HEIGHT);
         assert!(folder.shortcuts.is_empty());
     }
 
     #[test]
     fn shortcuts_round_trip_with_unicode_paths() {
         let mut folder = Folder::new("Тест", 10.0, 20.0);
-        folder.shortcuts.push(Shortcut { name: "Редактор".into(), path: Path::new("C:/Программы/Редактор.exe").to_path_buf() });
+        folder.shortcuts.push(Shortcut {
+            name: "Редактор".into(),
+            path: Path::new("C:/Программы/Редактор.exe").to_path_buf(),
+        });
         let json = serde_json::to_string(&folder).unwrap();
         let restored: Folder = serde_json::from_str(&json).unwrap();
         assert_eq!(restored.shortcuts, folder.shortcuts);
+    }
+
+    #[test]
+    fn default_folders_do_not_overlap() {
+        let config = AppConfig::default();
+        for pair in config.folders.windows(2) {
+            let left = &pair[0];
+            let right = &pair[1];
+            assert!(
+                left.x + left.width <= right.x,
+                "folders '{}' and '{}' overlap",
+                left.name,
+                right.name
+            );
+        }
+    }
+
+    #[test]
+    fn shortcut_from_directory_preserves_dots_in_name() {
+        let dir = std::env::temp_dir().join(format!("deskfolders.test.{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("temp dir should be created");
+        let shortcut = Shortcut::from_path(dir.clone()).expect("dir shortcut should be created");
+        assert!(shortcut.name.contains('.'));
+        let _ = fs::remove_dir_all(&dir);
     }
 }
