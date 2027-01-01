@@ -70,7 +70,6 @@ impl Default for IconInfo {
 }
 
 #[repr(C)]
-#[derive(Default)]
 struct Bitmap {
     bm_type: i32,
     bm_width: i32,
@@ -79,6 +78,20 @@ struct Bitmap {
     bm_planes: u16,
     bm_bits_pixel: u16,
     bm_bits: *mut c_void,
+}
+
+impl Default for Bitmap {
+    fn default() -> Self {
+        Self {
+            bm_type: 0,
+            bm_width: 0,
+            bm_height: 0,
+            bm_width_bytes: 0,
+            bm_planes: 0,
+            bm_bits_pixel: 0,
+            bm_bits: std::ptr::null_mut(),
+        }
+    }
 }
 
 #[repr(C)]

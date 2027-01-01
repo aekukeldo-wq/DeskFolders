@@ -101,7 +101,6 @@ impl DeskFoldersApp {
             )
         };
         visuals.override_text_color = Some(text_main);
-        visuals.weak_text_color = Some(text_dim);
         visuals.selection.bg_fill = primary;
         visuals.selection.stroke = Stroke::new(1.0, on_primary);
         visuals.widgets.noninteractive.bg_fill = surface;
