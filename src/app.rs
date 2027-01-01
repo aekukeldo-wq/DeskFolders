@@ -14,6 +14,7 @@ pub struct DeskFoldersApp {
     editing_folder_id: Option<Uuid>,
     editing_folder_name: String,
     applied_dark_mode: bool,
+    bring_widgets_front: bool,
     status: String,
     geometry_dirty: bool,
     last_geometry_save: Instant,
@@ -33,6 +34,7 @@ impl DeskFoldersApp {
             editing_folder_id: None,
             editing_folder_name: String::new(),
             applied_dark_mode: dark,
+            bring_widgets_front: false,
             status,
             geometry_dirty: false,
             last_geometry_save: Instant::now(),
@@ -98,6 +100,7 @@ impl DeskFoldersApp {
         };
         self.config.folders.push(Folder::new(name, x, y));
         self.new_folder_name.clear();
+        self.bring_widgets_front = true;
         let _ = self.persist();
     }
 
@@ -147,7 +150,7 @@ impl DeskFoldersApp {
         let mut dropped_by_folder: Vec<(Uuid, Vec<PathBuf>)> = Vec::new();
         let mut remove_shortcuts: Vec<(Uuid, PathBuf)> = Vec::new();
         let mut launch_error = None;
-        let mut attach_ids = Vec::with_capacity(self.config.folders.len());
+        let mut widget_ids = Vec::with_capacity(self.config.folders.len());
 
         for folder in &self.config.folders {
             let widget_id = folder.id.to_string();
@@ -182,26 +185,28 @@ impl DeskFoldersApp {
                         });
 
                     let mut removed = None;
+                    let is_empty = folder.shortcuts.is_empty() && folder.items.is_empty();
                     egui::CentralPanel::default()
                         .frame(Self::widget_frame(dark, hovering_files))
                         .show(widget_ctx, |ui| {
                             ui.vertical(|ui| {
-                                let header = ui.horizontal(|ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&folder.name)
-                                                .strong()
-                                                .size(17.0)
-                                                .color(text_primary),
-                                        )
-                                        .selectable(false)
-                                        .truncate(),
+                                // Pin drag handle on the right first so long titles truncate cleanly.
+                                let header = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new("⋮⋮")
+                                            .small()
+                                            .color(text_muted),
                                     );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        ui.label(
-                                            RichText::new("⋮⋮")
-                                                .small()
-                                                .color(text_muted),
+                                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&folder.name)
+                                                    .strong()
+                                                    .size(17.0)
+                                                    .color(text_primary),
+                                            )
+                                            .selectable(false)
+                                            .truncate(),
                                         );
                                     });
                                 });
@@ -214,22 +219,24 @@ impl DeskFoldersApp {
                                     widget_ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                                 }
 
-                                ui.label(
-                                    RichText::new(if hovering_files {
-                                        "Отпустите, чтобы добавить"
-                                    } else {
-                                        "Перетащите .lnk, .exe или папку"
-                                    })
-                                    .weak()
-                                    .small()
-                                    .color(text_muted),
-                                );
+                                if is_empty || hovering_files {
+                                    ui.label(
+                                        RichText::new(if hovering_files {
+                                            "Отпустите, чтобы добавить"
+                                        } else {
+                                            "Перетащите .lnk, .exe или папку"
+                                        })
+                                        .weak()
+                                        .small()
+                                        .color(text_muted),
+                                    );
+                                }
                                 ui.separator();
 
                                 egui::ScrollArea::vertical()
                                     .id_salt(("scroll", folder.id))
                                     .show(ui, |ui| {
-                                        if folder.shortcuts.is_empty() && folder.items.is_empty() {
+                                        if is_empty {
                                             ui.label(
                                                 RichText::new("Папка пока пуста")
                                                     .weak()
@@ -291,11 +298,26 @@ impl DeskFoldersApp {
             if let Some(path) = removed_shortcut {
                 remove_shortcuts.push((folder.id, path));
             }
-            attach_ids.push(widget_id);
+            widget_ids.push(widget_id);
         }
 
         #[cfg(target_os = "windows")]
-        desktop_layer::attach_windows(&attach_ids);
+        {
+            let all_handled = desktop_layer::sync_widget_windows(
+                &widget_ids,
+                self.config.keep_behind_windows,
+                self.bring_widgets_front,
+            );
+            if self.bring_widgets_front && all_handled {
+                self.bring_widgets_front = false;
+            } else if self.bring_widgets_front {
+                ctx.request_repaint_after(Duration::from_millis(260));
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            self.bring_widgets_front = false;
+        }
 
         for (folder_id, paths) in dropped_by_folder {
             if let Some(folder) = self.config.folders.iter_mut().find(|f| f.id == folder_id) {
@@ -359,6 +381,10 @@ impl DeskFoldersApp {
 }
 
 impl eframe::App for DeskFoldersApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        egui::Rgba::TRANSPARENT.to_array()
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let dark = self.sync_theme(ctx);
 
@@ -369,6 +395,9 @@ impl eframe::App for DeskFoldersApp {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("Сохранить").clicked() {
                         let _ = self.persist();
+                    }
+                    if ui.button("Показать папки").clicked() {
+                        self.bring_widgets_front = true;
                     }
                     ui.label(RichText::new(&self.status).weak().small());
                 });
@@ -382,7 +411,7 @@ impl eframe::App for DeskFoldersApp {
                 ui.add_space(12.0);
                 ui.label(RichText::new("РАБОЧИЙ СТОЛ").weak().small().strong());
                 ui.heading("Мои папки");
-                ui.label("Папки размещаются непосредственно на рабочем столе.");
+                ui.label("Папки отображаются поверх рабочего стола и не занимают панель задач.");
                 ui.add_space(18.0);
                 ui.label("Создать папку");
                 let enter_pressed = ui
@@ -414,6 +443,16 @@ impl eframe::App for DeskFoldersApp {
                 if theme != self.config.theme {
                     self.config.theme = theme;
                     self.sync_theme(ctx);
+                    let _ = self.persist();
+                }
+                ui.add_space(10.0);
+                if ui
+                    .checkbox(
+                        &mut self.config.keep_behind_windows,
+                        "Держать папки позади окон",
+                    )
+                    .changed()
+                {
                     let _ = self.persist();
                 }
                 ui.add_space(14.0);

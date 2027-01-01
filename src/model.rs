@@ -99,6 +99,8 @@ impl Folder {
 pub struct AppConfig {
     pub theme: ThemeMode,
     pub grid_step: f32,
+    #[serde(default)]
+    pub keep_behind_windows: bool,
     pub folders: Vec<Folder>,
 }
 
@@ -107,6 +109,7 @@ impl Default for AppConfig {
         Self {
             theme: ThemeMode::System,
             grid_step: 16.0,
+            keep_behind_windows: false,
             folders: vec![
                 Folder::new("Игры", 48.0, 48.0),
                 Folder::new("Творчество", 288.0, 48.0),
