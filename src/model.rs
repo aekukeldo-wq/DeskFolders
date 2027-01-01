@@ -15,6 +15,8 @@ pub enum ThemeMode {
 pub struct Shortcut {
     pub name: String,
     pub path: PathBuf,
+    #[serde(default)]
+    pub is_dir: bool,
 }
 
 impl Shortcut {
@@ -22,7 +24,8 @@ impl Shortcut {
         if !path.exists() {
             return None;
         }
-        let raw_name = if path.is_dir() {
+        let is_dir = path.is_dir();
+        let raw_name = if is_dir {
             path.file_name()
         } else {
             path.file_stem().or_else(|| path.file_name())
@@ -31,7 +34,7 @@ impl Shortcut {
         if name.is_empty() {
             return None;
         }
-        Some(Self { name, path })
+        Some(Self { name, path, is_dir })
     }
 }
 
@@ -121,10 +124,10 @@ fn config_path() -> Option<PathBuf> {
 fn normalize_config(mut config: AppConfig) -> AppConfig {
     config.grid_step = config.grid_step.clamp(MIN_GRID_STEP, MAX_GRID_STEP);
     for folder in &mut config.folders {
-        if !folder.x.is_finite() || folder.x < -10_000.0 {
+        if !folder.x.is_finite() || folder.x < -10_000.0 || folder.x > 100_000.0 {
             folder.x = 48.0;
         }
-        if !folder.y.is_finite() || folder.y < -10_000.0 {
+        if !folder.y.is_finite() || folder.y < -10_000.0 || folder.y > 100_000.0 {
             folder.y = 48.0;
         }
         if !folder.width.is_finite() || folder.width < 160.0 {
@@ -219,6 +222,7 @@ mod tests {
         folder.shortcuts.push(Shortcut {
             name: "Редактор".into(),
             path: Path::new("C:/Программы/Редактор.exe").to_path_buf(),
+            is_dir: false,
         });
         let json = serde_json::to_string(&folder).unwrap();
         let restored: Folder = serde_json::from_str(&json).unwrap();
@@ -246,6 +250,7 @@ mod tests {
         fs::create_dir_all(&dir).expect("temp dir should be created");
         let shortcut = Shortcut::from_path(dir.clone()).expect("dir shortcut should be created");
         assert!(shortcut.name.contains('.'));
+        assert!(shortcut.is_dir);
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -31,6 +31,7 @@ const HWND_BOTTOM: Hwnd = 1 as Hwnd;
 const WM_SPAWN_WORKERW: u32 = 0x052C;
 const SMTO_ABORTIFHUNG: u32 = 0x0002;
 const ATTACH_RETRY_INTERVAL: Duration = Duration::from_millis(500);
+const FALLBACK_RETRY_INTERVAL: Duration = Duration::from_secs(10);
 
 const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as i32 as isize;
 const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
@@ -215,6 +216,7 @@ struct ScanRequest {
     parent: Hwnd,
     titles: HashSet<String>,
     attached: HashMap<String, usize>,
+    fallback_styled: HashSet<String>,
 }
 
 unsafe fn apply_toolwindow_style(hwnd: Hwnd) {
@@ -244,16 +246,19 @@ unsafe extern "system" fn attach_matching(hwnd: Hwnd, data: Lparam) -> Bool {
     apply_toolwindow_style(hwnd);
 
     if request.parent.is_null() {
-        // Fallback when WorkerW is unavailable: push behind normal apps without touching position.
-        let _ = SetWindowPos(
-            hwnd,
-            HWND_BOTTOM,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-        );
+        // Fallback when WorkerW is unavailable: push behind normal apps once per window.
+        if !request.fallback_styled.contains(&title) {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_BOTTOM,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+            request.fallback_styled.insert(title.clone());
+        }
         request.titles.remove(&title);
         return if request.titles.is_empty() { 0 } else { 1 };
     }
@@ -278,6 +283,7 @@ unsafe extern "system" fn attach_matching(hwnd: Hwnd, data: Lparam) -> Bool {
     }
 
     request.attached.insert(title.clone(), hwnd as usize);
+    request.fallback_styled.remove(&title);
     request.titles.remove(&title);
     if request.titles.is_empty() { 0 } else { 1 }
 }
@@ -285,7 +291,9 @@ unsafe extern "system" fn attach_matching(hwnd: Hwnd, data: Lparam) -> Bool {
 struct AttachState {
     last_scan: Option<Instant>,
     worker: usize,
+    worker_missing: bool,
     attached: HashMap<String, usize>,
+    fallback_styled: HashSet<String>,
 }
 
 static ATTACH_STATE: OnceLock<Mutex<AttachState>> = OnceLock::new();
@@ -299,7 +307,9 @@ pub fn attach_windows(widget_ids: &[String]) {
         Mutex::new(AttachState {
             last_scan: None,
             worker: 0,
+            worker_missing: false,
             attached: HashMap::new(),
+            fallback_styled: HashSet::new(),
         })
     });
     let mut state = match state.lock() {
@@ -319,6 +329,7 @@ pub fn attach_windows(widget_ids: &[String]) {
         .map(|id| format!("DeskFoldersWidget-{id}"))
         .collect();
     state.attached.retain(|title, _| live_titles.contains(title));
+    state.fallback_styled.retain(|title| live_titles.contains(title));
 
     let mut missing = HashSet::with_capacity(widget_ids.len());
     for title in &live_titles {
@@ -334,9 +345,15 @@ pub fn attach_windows(widget_ids: &[String]) {
     if missing.is_empty() {
         return;
     }
+
+    let retry_interval = if state.worker_missing {
+        FALLBACK_RETRY_INTERVAL
+    } else {
+        ATTACH_RETRY_INTERVAL
+    };
     if state
         .last_scan
-        .is_some_and(|last| now.duration_since(last) < ATTACH_RETRY_INTERVAL)
+        .is_some_and(|last| now.duration_since(last) < retry_interval)
     {
         return;
     }
@@ -347,17 +364,21 @@ pub fn attach_windows(widget_ids: &[String]) {
         unsafe { desktop_workerw() }
     };
 
+    let mut fallback_styled = std::mem::take(&mut state.fallback_styled);
     let mut request = ScanRequest {
         parent: worker,
         titles: missing,
         attached: HashMap::new(),
+        fallback_styled: std::mem::take(&mut fallback_styled),
     };
     unsafe {
         let _ = EnumWindows(Some(attach_matching), &mut request as *mut ScanRequest as Lparam);
     }
     state.worker = worker as usize;
+    state.worker_missing = worker.is_null();
     state.last_scan = Some(now);
     state.attached.extend(request.attached);
+    state.fallback_styled = request.fallback_styled;
 }
 
 pub fn launch_path(path: &std::path::Path) -> Result<(), String> {

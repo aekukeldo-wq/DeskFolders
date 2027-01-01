@@ -13,6 +13,7 @@ pub struct DeskFoldersApp {
     new_folder_name: String,
     editing_folder_id: Option<Uuid>,
     editing_folder_name: String,
+    applied_dark_mode: bool,
     status: String,
     geometry_dirty: bool,
     last_geometry_save: Instant,
@@ -24,12 +25,14 @@ impl DeskFoldersApp {
             Ok(config) => (config, "Готово".to_owned()),
             Err(error) => (AppConfig::default(), format!("Не удалось загрузить настройки: {error}")),
         };
-        Self::apply_theme(&cc.egui_ctx, config.theme);
+        let dark = Self::resolve_dark_mode(config.theme);
+        Self::set_visuals(&cc.egui_ctx, dark);
         Self {
             config,
             new_folder_name: String::new(),
             editing_folder_id: None,
             editing_folder_name: String::new(),
+            applied_dark_mode: dark,
             status,
             geometry_dirty: false,
             last_geometry_save: Instant::now(),
@@ -53,12 +56,21 @@ impl DeskFoldersApp {
         }
     }
 
-    fn apply_theme(ctx: &egui::Context, theme: ThemeMode) {
-        if Self::resolve_dark_mode(theme) {
+    fn set_visuals(ctx: &egui::Context, dark: bool) {
+        if dark {
             ctx.set_visuals(egui::Visuals::dark());
         } else {
             ctx.set_visuals(egui::Visuals::light());
         }
+    }
+
+    fn sync_theme(&mut self, ctx: &egui::Context) -> bool {
+        let dark = Self::resolve_dark_mode(self.config.theme);
+        if dark != self.applied_dark_mode {
+            Self::set_visuals(ctx, dark);
+            self.applied_dark_mode = dark;
+        }
+        dark
     }
 
     fn persist(&mut self) -> bool {
@@ -127,8 +139,7 @@ impl DeskFoldersApp {
             .inner_margin(Margin::same(14))
     }
 
-    fn desktop_widgets(&mut self, ctx: &egui::Context) {
-        let dark = Self::resolve_dark_mode(self.config.theme);
+    fn desktop_widgets(&mut self, ctx: &egui::Context, dark: bool) {
         let text_primary = if dark { Color32::WHITE } else { Color32::from_rgb(28, 30, 48) };
         let text_muted = if dark { Color32::from_gray(200) } else { Color32::from_gray(95) };
 
@@ -183,7 +194,8 @@ impl DeskFoldersApp {
                                                 .size(17.0)
                                                 .color(text_primary),
                                         )
-                                        .selectable(false),
+                                        .selectable(false)
+                                        .truncate(),
                                     );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         ui.label(
@@ -225,10 +237,23 @@ impl DeskFoldersApp {
                                             );
                                         }
                                         for shortcut in &folder.shortcuts {
-                                            let prefix = if shortcut.path.is_dir() { "📁" } else { "▣" };
-                                            ui.horizontal(|ui| {
+                                            let prefix = if shortcut.is_dir { "▸" } else { "▣" };
+                                            // Lay out the remove button first so long names never push it off-screen.
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                                 if ui
-                                                    .button(format!("{prefix}  {}", shortcut.name))
+                                                    .small_button("×")
+                                                    .on_hover_text("Убрать ярлык")
+                                                    .clicked()
+                                                {
+                                                    removed = Some(shortcut.path.clone());
+                                                }
+                                                let btn = egui::Button::new(format!(
+                                                    "{prefix}  {}",
+                                                    shortcut.name
+                                                ))
+                                                .truncate();
+                                                if ui
+                                                    .add_sized([ui.available_width(), 22.0], btn)
                                                     .on_hover_text(shortcut.path.display().to_string())
                                                     .clicked()
                                                 {
@@ -236,18 +261,6 @@ impl DeskFoldersApp {
                                                         launch_error = Some(error);
                                                     }
                                                 }
-                                                ui.with_layout(
-                                                    Layout::right_to_left(Align::Center),
-                                                    |ui| {
-                                                        if ui
-                                                            .small_button("×")
-                                                            .on_hover_text("Убрать ярлык")
-                                                            .clicked()
-                                                        {
-                                                            removed = Some(shortcut.path.clone());
-                                                        }
-                                                    },
-                                                );
                                             });
                                         }
                                         for legacy_item in &folder.items {
@@ -347,6 +360,8 @@ impl DeskFoldersApp {
 
 impl eframe::App for DeskFoldersApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let dark = self.sync_theme(ctx);
+
         egui::TopBottomPanel::top("topbar").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("DeskFolders");
@@ -398,7 +413,7 @@ impl eframe::App for DeskFoldersApp {
                     });
                 if theme != self.config.theme {
                     self.config.theme = theme;
-                    Self::apply_theme(ctx, theme);
+                    self.sync_theme(ctx);
                     let _ = self.persist();
                 }
                 ui.add_space(14.0);
@@ -496,6 +511,6 @@ impl eframe::App for DeskFoldersApp {
             }
         });
 
-        self.desktop_widgets(ctx);
+        self.desktop_widgets(ctx, dark);
     }
 }
