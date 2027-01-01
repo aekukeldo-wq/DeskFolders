@@ -140,7 +140,16 @@ struct BitmapInfo {
     bmi_colors: [u32; 1],
 }
 
+const GWL_STYLE: i32 = -16;
 const GWL_EXSTYLE: i32 = -20;
+const WS_POPUP: isize = 0x8000_0000u32 as isize;
+const WS_CAPTION: isize = 0x00C0_0000;
+const WS_SYSMENU: isize = 0x0008_0000;
+const WS_THICKFRAME: isize = 0x0004_0000;
+const WS_MINIMIZEBOX: isize = 0x0002_0000;
+const WS_MAXIMIZEBOX: isize = 0x0001_0000;
+const WS_BORDER: isize = 0x0080_0000;
+const WS_DLGFRAME: isize = 0x0040_0000;
 const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
 const WS_EX_APPWINDOW: isize = 0x0004_0000;
 const WS_EX_LAYERED: isize = 0x0008_0000;
@@ -651,6 +660,16 @@ unsafe extern "system" fn configure_matching(hwnd: Hwnd, data: Lparam) -> Bool {
         return 1;
     }
 
+    // Strip caption/sysmenu/borders and use true WS_POPUP so Windows never flashes a titlebar or X button.
+    let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    let strip_mask =
+        WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_BORDER | WS_DLGFRAME;
+    let desired_style = (style & !strip_mask) | WS_POPUP;
+    let base_style_changed = desired_style != style;
+    if base_style_changed {
+        let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, desired_style);
+    }
+
     let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     // Only apply WS_EX_LAYERED when actually translucent (keeps crisp ClearType text at 0% transparency).
     let wants_layered = request.alpha < 255;
@@ -660,8 +679,8 @@ unsafe extern "system" fn configure_matching(hwnd: Hwnd, data: Lparam) -> Bool {
     } else {
         desired &= !WS_EX_LAYERED;
     }
-    let style_changed = desired != ex_style;
-    if style_changed {
+    let style_changed = base_style_changed || desired != ex_style;
+    if desired != ex_style {
         let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired);
     }
 
@@ -695,6 +714,7 @@ unsafe extern "system" fn configure_matching(hwnd: Hwnd, data: Lparam) -> Bool {
     };
     request.new_shapes.insert(title.clone(), shape);
 
+    let frame_flag = if style_changed { SWP_FRAMECHANGED } else { 0 };
     if request.bring_to_front {
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         let _ = SetWindowPos(
@@ -704,7 +724,7 @@ unsafe extern "system" fn configure_matching(hwnd: Hwnd, data: Lparam) -> Bool {
             0,
             0,
             0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | frame_flag,
         );
     } else if request.keep_behind {
         let _ = SetWindowPos(
@@ -714,7 +734,7 @@ unsafe extern "system" fn configure_matching(hwnd: Hwnd, data: Lparam) -> Bool {
             0,
             0,
             0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | frame_flag,
         );
     } else if style_changed {
         let _ = SetWindowPos(

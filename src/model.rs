@@ -11,6 +11,65 @@ pub enum ThemeMode {
     System,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum FolderLayout {
+    #[default]
+    Grid2x2,
+    Row4,
+    Col4,
+    Grid3x2,
+}
+
+impl FolderLayout {
+    pub const ALL: &'static [FolderLayout] = &[
+        FolderLayout::Grid2x2,
+        FolderLayout::Row4,
+        FolderLayout::Col4,
+        FolderLayout::Grid3x2,
+    ];
+
+    pub fn size(self) -> [f32; 2] {
+        match self {
+            FolderLayout::Grid2x2 => [140.0, 166.0],
+            FolderLayout::Row4 => [252.0, 96.0],
+            FolderLayout::Col4 => [86.0, 276.0],
+            FolderLayout::Grid3x2 => [200.0, 166.0],
+        }
+    }
+
+    pub fn cols_rows(self) -> (usize, usize) {
+        match self {
+            FolderLayout::Grid2x2 => (2, 2),
+            FolderLayout::Row4 => (4, 1),
+            FolderLayout::Col4 => (1, 4),
+            FolderLayout::Grid3x2 => (3, 2),
+        }
+    }
+
+    pub fn capacity(self) -> usize {
+        let (c, r) = self.cols_rows();
+        c * r
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            FolderLayout::Grid2x2 => "2×2",
+            FolderLayout::Row4 => "1×4",
+            FolderLayout::Col4 => "4×1",
+            FolderLayout::Grid3x2 => "3×2",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            FolderLayout::Grid2x2 => "2×2 Квадрат",
+            FolderLayout::Row4 => "1×4 Полоса",
+            FolderLayout::Col4 => "4×1 Столбик",
+            FolderLayout::Grid3x2 => "3×2 Большая",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Shortcut {
     pub name: String,
@@ -50,6 +109,8 @@ pub struct Folder {
     pub height: f32,
     #[serde(default)]
     pub expanded: bool,
+    #[serde(default)]
+    pub layout: FolderLayout,
     pub columns: u8,
     #[serde(default)]
     pub items: Vec<String>,
@@ -58,11 +119,11 @@ pub struct Folder {
 }
 
 pub const COMPACT_WIDTH: f32 = 140.0;
-pub const COMPACT_HEIGHT: f32 = 166.0;
 pub const DEFAULT_EXPANDED_WIDTH: f32 = 430.0;
 pub const DEFAULT_EXPANDED_HEIGHT: f32 = 200.0;
 pub const DEFAULT_FOLDER_WIDTH: f32 = DEFAULT_EXPANDED_WIDTH;
 pub const DEFAULT_FOLDER_HEIGHT: f32 = DEFAULT_EXPANDED_HEIGHT;
+pub const GRID_PRESETS: &[f32] = &[4.0, 8.0, 16.0, 24.0, 32.0, 48.0, 64.0, 96.0, 128.0];
 pub const MIN_GRID_STEP: f32 = 4.0;
 pub const MAX_GRID_STEP: f32 = 128.0;
 /// 0 = полностью непрозрачная, 100 = максимально прозрачная.
@@ -95,7 +156,8 @@ impl Folder {
             width: default_folder_width(),
             height: default_folder_height(),
             expanded: false,
-            columns: 4,
+            layout: FolderLayout::default(),
+            columns: 2,
             items: Vec::new(),
             shortcuts: Vec::new(),
         }
@@ -152,8 +214,24 @@ impl Default for AppConfig {
     }
 }
 
+/// Snaps any arbitrary step to the nearest fixed grid preset (no 127/126 values).
+pub fn snap_grid_preset(step: f32) -> f32 {
+    if !step.is_finite() {
+        return 24.0;
+    }
+    *GRID_PRESETS
+        .iter()
+        .min_by(|a, b| {
+            (**a - step)
+                .abs()
+                .partial_cmp(&(**b - step).abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .unwrap_or(&24.0)
+}
+
 pub fn snap_to_grid(value: f32, step: f32) -> f32 {
-    let s = step.clamp(MIN_GRID_STEP, MAX_GRID_STEP);
+    let s = snap_grid_preset(step).clamp(MIN_GRID_STEP, MAX_GRID_STEP);
     (value / s).round() * s
 }
 
@@ -163,7 +241,7 @@ fn config_path() -> Option<PathBuf> {
 }
 
 fn normalize_config(mut config: AppConfig) -> AppConfig {
-    config.grid_step = config.grid_step.clamp(MIN_GRID_STEP, MAX_GRID_STEP);
+    config.grid_step = snap_grid_preset(config.grid_step);
     config.transparency_pct = config.transparency_pct.clamp(0, 100);
     config.corner_radius = config.corner_radius.clamp(8, 36);
     for folder in &mut config.folders {
@@ -255,6 +333,7 @@ mod tests {
         let folder: Folder = serde_json::from_str(&json).expect("legacy folder should load");
         assert_eq!(folder.width, DEFAULT_FOLDER_WIDTH);
         assert_eq!(folder.height, DEFAULT_FOLDER_HEIGHT);
+        assert_eq!(folder.layout, FolderLayout::Grid2x2);
         assert!(!folder.expanded);
         assert!(folder.shortcuts.is_empty());
     }
@@ -300,6 +379,22 @@ mod tests {
     fn snap_to_grid_rounds_to_nearest_step() {
         assert_eq!(snap_to_grid(53.0, 24.0), 48.0);
         assert_eq!(snap_to_grid(65.0, 24.0), 72.0);
+    }
+
+    #[test]
+    fn grid_preset_snaps_arbitrary_values() {
+        assert_eq!(snap_grid_preset(127.0), 128.0);
+        assert_eq!(snap_grid_preset(100.0), 96.0);
+        assert_eq!(snap_grid_preset(3.0), 4.0);
+        assert_eq!(snap_grid_preset(25.0), 24.0);
+    }
+
+    #[test]
+    fn folder_layout_capacities_match() {
+        assert_eq!(FolderLayout::Grid2x2.capacity(), 4);
+        assert_eq!(FolderLayout::Row4.capacity(), 4);
+        assert_eq!(FolderLayout::Col4.capacity(), 4);
+        assert_eq!(FolderLayout::Grid3x2.capacity(), 6);
     }
 
     #[test]
