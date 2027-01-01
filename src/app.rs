@@ -83,7 +83,7 @@ impl DeskFoldersApp {
                 });
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE.fill(egui::Color32::from_rgba_unmultiplied(35, 38, 88, 224))
-                        .stroke(egui::Stroke::new(1.2, egui::Color32::from_rgb(135, 123, 220)))
+                        .stroke(egui::Stroke::new(1.2_f32, egui::Color32::from_rgb(135, 123, 220)))
                         .corner_radius(egui::CornerRadius::same(22)).inner_margin(egui::Margin::same(16)))
                     .show(widget_ctx, |ui| {
                         ui.vertical(|ui| {

@@ -104,23 +104,23 @@ unsafe extern "system" fn attach_matching(hwnd: Hwnd, data: Lparam) -> Bool {
     if request.targets.is_empty() { 0 } else { 1 }
 }
 
-struct AttachState { last_scan: Option<Instant>, worker: Hwnd }
+struct AttachState { last_scan: Option<Instant>, worker: usize }
 static ATTACH_STATE: OnceLock<Mutex<AttachState>> = OnceLock::new();
 
 // One batched shell/window scan for every widget, not one expensive scan per folder.
 pub fn attach_windows(widgets: &[(String, f32, f32)]) {
     if widgets.is_empty() { return; }
     let now = Instant::now();
-    let state = ATTACH_STATE.get_or_init(|| Mutex::new(AttachState { last_scan: None, worker: std::ptr::null_mut() }));
+    let state = ATTACH_STATE.get_or_init(|| Mutex::new(AttachState { last_scan: None, worker: 0 }));
     let mut state = match state.lock() { Ok(guard) => guard, Err(poisoned) => poisoned.into_inner() };
-    let worker_is_valid = !state.worker.is_null() && unsafe { IsWindow(state.worker) != 0 };
+    let worker_is_valid = state.worker != 0 && unsafe { IsWindow(state.worker as Hwnd) != 0 };
     if worker_is_valid && state.last_scan.is_some_and(|last| now.duration_since(last) < ATTACH_INTERVAL) {
         return;
     }
 
     let worker = unsafe { desktop_workerw() };
     if worker.is_null() {
-        state.worker = std::ptr::null_mut();
+        state.worker = 0;
         state.last_scan = Some(now);
         return;
     }
@@ -134,7 +134,7 @@ pub fn attach_windows(widgets: &[(String, f32, f32)]) {
     }
     let mut request = ScanRequest { parent: worker, targets };
     unsafe { let _ = EnumWindows(Some(attach_matching), &mut request as *mut ScanRequest as Lparam); }
-    state.worker = worker;
+    state.worker = worker as usize;
     state.last_scan = Some(now);
 }
 
