@@ -15,7 +15,8 @@ DefaultDirName={localappdata}\Programs\DeskFolders
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
-OutputDir=dist
+; OutputDir is relative to this .iss file, so go up to the repository root.
+OutputDir=..\dist
 OutputBaseFilename=DeskFolders-Setup
 ArchitecturesAllowed=x64
 ArchitecturesInstallIn64BitMode=x64
@@ -32,7 +33,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
 
 [Files]
-Source: "target\x86_64-pc-windows-msvc\release\deskfolders.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Source paths are also relative to this script's directory.
+Source: "..\target\x86_64-pc-windows-msvc\release\deskfolders.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\DeskFolders"; Filename: "{app}\{#MyAppExeName}"
