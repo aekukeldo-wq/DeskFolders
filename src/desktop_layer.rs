@@ -28,6 +28,29 @@ struct WinRect {
 }
 
 #[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct WinPoint {
+    x: i32,
+    y: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Guid {
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [u8; 8],
+}
+
+const IID_IIMAGE_LIST: Guid = Guid {
+    data1: 0x46EB_5926,
+    data2: 0x582E,
+    data3: 0x4017,
+    data4: [0x9F, 0xDF, 0xE8, 0x99, 0x8D, 0xAA, 0x09, 0x50],
+};
+
+#[repr(C)]
 struct ShFileInfoW {
     h_icon: Hicon,
     i_icon: i32,
@@ -135,6 +158,11 @@ const HWND_BOTTOM: Hwnd = 1 as Hwnd;
 
 const SHGFI_ICON: u32 = 0x0000_0100;
 const SHGFI_LARGEICON: u32 = 0x0000_0000;
+const SHGFI_SYSICONINDEX: u32 = 0x0000_4000;
+const SHIL_EXTRALARGE: i32 = 2;
+const SHIL_JUMBO: i32 = 4;
+const ILD_TRANSPARENT: u32 = 0x0000_0001;
+const VK_LBUTTON: i32 = 0x01;
 const BI_RGB: u32 = 0;
 const DIB_RGB_COLORS: u32 = 0;
 
@@ -173,6 +201,8 @@ extern "system" {
     fn DestroyIcon(h_icon: Hicon) -> Bool;
     fn GetDC(hwnd: Hwnd) -> Hdc;
     fn ReleaseDC(hwnd: Hwnd, hdc: Hdc) -> i32;
+    fn GetCursorPos(pt: *mut WinPoint) -> Bool;
+    fn GetAsyncKeyState(v_key: i32) -> i16;
 }
 
 #[link(name = "gdi32")]
@@ -215,6 +245,11 @@ extern "system" {
         cb_file_info: u32,
         u_flags: u32,
     ) -> usize;
+    fn SHGetImageList(
+        i_image_list: i32,
+        riid: *const Guid,
+        ppv: *mut *mut c_void,
+    ) -> i32;
 }
 
 #[link(name = "advapi32")]
@@ -269,52 +304,35 @@ pub fn read_windows_dark_theme() -> Option<bool> {
     }
 }
 
-/// Extracts the real Windows icon (.exe, .lnk, folder, file) as straight RGBA pixels.
-pub fn extract_icon_rgba(path: &Path) -> Option<(usize, usize, Vec<u8>)> {
-    let wide_path = wide_os(path.as_os_str());
-    let mut sfi = ShFileInfoW::default();
-    let res = unsafe {
-        SHGetFileInfoW(
-            wide_path.as_ptr(),
-            0,
-            &mut sfi,
-            std::mem::size_of::<ShFileInfoW>() as u32,
-            SHGFI_ICON | SHGFI_LARGEICON,
-        )
-    };
-    if res == 0 || sfi.h_icon.is_null() {
+/// Converts a Win32 HICON into straight RGBA pixels and destroys the icon handle.
+unsafe fn hicon_to_rgba(h_icon: Hicon) -> Option<(usize, usize, Vec<u8>)> {
+    if h_icon.is_null() {
         return None;
     }
 
     let mut info = IconInfo::default();
-    let ok = unsafe { GetIconInfo(sfi.h_icon, &mut info) };
+    let ok = GetIconInfo(h_icon, &mut info);
     if ok == 0 || info.hbm_color.is_null() {
-        unsafe {
-            if !info.hbm_mask.is_null() {
-                let _ = DeleteObject(info.hbm_mask);
-            }
-            if !info.hbm_color.is_null() {
-                let _ = DeleteObject(info.hbm_color);
-            }
-            let _ = DestroyIcon(sfi.h_icon);
+        if !info.hbm_mask.is_null() {
+            let _ = DeleteObject(info.hbm_mask);
         }
+        if !info.hbm_color.is_null() {
+            let _ = DeleteObject(info.hbm_color);
+        }
+        let _ = DestroyIcon(h_icon);
         return None;
     }
 
     let mut bmp = Bitmap::default();
-    let got = unsafe {
-        GetObjectW(
-            info.hbm_color,
-            std::mem::size_of::<Bitmap>() as i32,
-            &mut bmp as *mut Bitmap as *mut c_void,
-        )
-    };
-    if got == 0 || bmp.bm_width <= 0 || bmp.bm_height <= 0 {
-        unsafe {
-            let _ = DeleteObject(info.hbm_mask);
-            let _ = DeleteObject(info.hbm_color);
-            let _ = DestroyIcon(sfi.h_icon);
-        }
+    let got = GetObjectW(
+        info.hbm_color,
+        std::mem::size_of::<Bitmap>() as i32,
+        &mut bmp as *mut Bitmap as *mut c_void,
+    );
+    if got == 0 || bmp.bm_width <= 0 || bmp.bm_height <= 0 || bmp.bm_width > 2048 || bmp.bm_height > 2048 {
+        let _ = DeleteObject(info.hbm_mask);
+        let _ = DeleteObject(info.hbm_color);
+        let _ = DestroyIcon(h_icon);
         return None;
     }
 
@@ -333,31 +351,27 @@ pub fn extract_icon_rgba(path: &Path) -> Option<(usize, usize, Vec<u8>)> {
         ..Default::default()
     };
 
-    let hdc = unsafe { GetDC(std::ptr::null_mut()) };
+    let hdc = GetDC(std::ptr::null_mut());
     let lines = if !hdc.is_null() {
-        unsafe {
-            GetDIBits(
-                hdc,
-                info.hbm_color,
-                0,
-                h as u32,
-                pixels.as_mut_ptr() as *mut c_void,
-                &mut bmi,
-                DIB_RGB_COLORS,
-            )
-        }
+        GetDIBits(
+            hdc,
+            info.hbm_color,
+            0,
+            h as u32,
+            pixels.as_mut_ptr() as *mut c_void,
+            &mut bmi,
+            DIB_RGB_COLORS,
+        )
     } else {
         0
     };
 
-    unsafe {
-        if !hdc.is_null() {
-            let _ = ReleaseDC(std::ptr::null_mut(), hdc);
-        }
-        let _ = DeleteObject(info.hbm_mask);
-        let _ = DeleteObject(info.hbm_color);
-        let _ = DestroyIcon(sfi.h_icon);
+    if !hdc.is_null() {
+        let _ = ReleaseDC(std::ptr::null_mut(), hdc);
     }
+    let _ = DeleteObject(info.hbm_mask);
+    let _ = DeleteObject(info.hbm_color);
+    let _ = DestroyIcon(h_icon);
 
     if lines == 0 {
         return None;
@@ -378,6 +392,188 @@ pub fn extract_icon_rgba(path: &Path) -> Option<(usize, usize, Vec<u8>)> {
     }
 
     Some((w, h, pixels))
+}
+
+/// Crops empty transparent borders so legacy small icons inside a 256x256 jumbo canvas fill the tile sharply.
+fn crop_transparent_bounds(w: usize, h: usize, pixels: Vec<u8>) -> (usize, usize, Vec<u8>) {
+    let mut min_x = w;
+    let mut min_y = h;
+    let mut max_x = 0usize;
+    let mut max_y = 0usize;
+    let mut found = false;
+
+    for y in 0..h {
+        let row = y * w * 4;
+        for x in 0..w {
+            let a = pixels[row + x * 4 + 3];
+            if a > 12 {
+                found = true;
+                if x < min_x {
+                    min_x = x;
+                }
+                if y < min_y {
+                    min_y = y;
+                }
+                if x > max_x {
+                    max_x = x;
+                }
+                if y > max_y {
+                    max_y = y;
+                }
+            }
+        }
+    }
+
+    if !found {
+        return (w, h, pixels);
+    }
+
+    let cw = max_x - min_x + 1;
+    let ch = max_y - min_y + 1;
+    // Only crop if the icon is padded substantially (e.g. a 32x32/48x48 icon placed in a 256x256 box).
+    if cw >= (w * 7) / 10 && ch >= (h * 7) / 10 {
+        return (w, h, pixels);
+    }
+
+    let side = cw.max(ch);
+    let mut out = vec![0u8; side * side * 4];
+    let ox = (side - cw) / 2;
+    let oy = (side - ch) / 2;
+    for y in 0..ch {
+        let src_start = ((min_y + y) * w + min_x) * 4;
+        let dst_start = ((oy + y) * side + ox) * 4;
+        out[dst_start..dst_start + cw * 4].copy_from_slice(&pixels[src_start..src_start + cw * 4]);
+    }
+    (side, side, out)
+}
+
+/// Calls IImageList::GetIcon via COM vtable slot 10 (no shortcut overlay arrow!).
+unsafe fn extract_icon_from_imagelist(icon_index: i32, shil_size: i32) -> Option<(usize, usize, Vec<u8>)> {
+    let mut obj: *mut c_void = std::ptr::null_mut();
+    let hr = SHGetImageList(shil_size, &IID_IIMAGE_LIST, &mut obj);
+    if hr != 0 || obj.is_null() {
+        return None;
+    }
+
+    let vtable = *(obj as *mut *const usize);
+    let get_icon: extern "system" fn(*mut c_void, i32, u32, *mut Hicon) -> i32 =
+        std::mem::transmute(*vtable.add(10));
+    let release: extern "system" fn(*mut c_void) -> u32 =
+        std::mem::transmute(*vtable.add(2));
+
+    let mut h_icon: Hicon = std::ptr::null_mut();
+    let icon_hr = get_icon(obj, icon_index, ILD_TRANSPARENT, &mut h_icon);
+    let _ = release(obj);
+
+    if icon_hr != 0 || h_icon.is_null() {
+        return None;
+    }
+
+    let (w, h, rgba) = hicon_to_rgba(h_icon)?;
+    Some(crop_transparent_bounds(w, h, rgba))
+}
+
+/// Extracts a high-resolution Windows icon (up to 256x256) WITHOUT shortcut arrow overlays.
+pub fn extract_icon_rgba(path: &Path) -> Option<(usize, usize, Vec<u8>)> {
+    let wide_path = wide_os(path.as_os_str());
+
+    // SHGFI_SYSICONINDEX gives the raw target icon index without baking in shortcut arrows.
+    let mut sfi = ShFileInfoW::default();
+    let res = unsafe {
+        SHGetFileInfoW(
+            wide_path.as_ptr(),
+            0,
+            &mut sfi,
+            std::mem::size_of::<ShFileInfoW>() as u32,
+            SHGFI_SYSICONINDEX | SHGFI_LARGEICON,
+        )
+    };
+    if res != 0 {
+        if let Some(jumbo) = unsafe { extract_icon_from_imagelist(sfi.i_icon, SHIL_JUMBO) } {
+            if jumbo.0 >= 40 && jumbo.1 >= 40 {
+                return Some(jumbo);
+            }
+            if let Some(xl) = unsafe { extract_icon_from_imagelist(sfi.i_icon, SHIL_EXTRALARGE) } {
+                return Some(if xl.0 >= jumbo.0 { xl } else { jumbo });
+            }
+            return Some(jumbo);
+        }
+        if let Some(xl) = unsafe { extract_icon_from_imagelist(sfi.i_icon, SHIL_EXTRALARGE) } {
+            return Some(xl);
+        }
+    }
+
+    // Fallback to standard 32x32 SHGetFileInfoW icon if image lists fail.
+    let mut fallback_sfi = ShFileInfoW::default();
+    let fb = unsafe {
+        SHGetFileInfoW(
+            wide_path.as_ptr(),
+            0,
+            &mut fallback_sfi,
+            std::mem::size_of::<ShFileInfoW>() as u32,
+            SHGFI_ICON | SHGFI_LARGEICON,
+        )
+    };
+    if fb == 0 || fallback_sfi.h_icon.is_null() {
+        return None;
+    }
+    unsafe { hicon_to_rgba(fallback_sfi.h_icon) }
+}
+
+pub fn get_cursor_pos_px() -> Option<(i32, i32)> {
+    let mut pt = WinPoint::default();
+    let ok = unsafe { GetCursorPos(&mut pt) };
+    if ok != 0 { Some((pt.x, pt.y)) } else { None }
+}
+
+pub fn is_left_mouse_down() -> bool {
+    unsafe { (GetAsyncKeyState(VK_LBUTTON) as u16) & 0x8000 != 0 }
+}
+
+pub fn get_window_pos_px(widget_id: &str) -> Option<(i32, i32)> {
+    let state = WINDOW_STATE.get()?;
+    let guard = state.lock().ok()?;
+    let title = format!("DeskFoldersWidget-{widget_id}");
+    let shape = guard.shapes.get(&title)?;
+    let hwnd = shape.hwnd as Hwnd;
+    if hwnd.is_null() || unsafe { IsWindow(hwnd) == 0 } {
+        return None;
+    }
+    let mut rect = WinRect::default();
+    unsafe {
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            return None;
+        }
+    }
+    Some((rect.left, rect.top))
+}
+
+pub fn set_window_pos_px(widget_id: &str, x: i32, y: i32) {
+    let Some(state) = WINDOW_STATE.get() else {
+        return;
+    };
+    let Ok(guard) = state.lock() else {
+        return;
+    };
+    let title = format!("DeskFoldersWidget-{widget_id}");
+    let Some(shape) = guard.shapes.get(&title) else {
+        return;
+    };
+    let hwnd = shape.hwnd as Hwnd;
+    if hwnd.is_null() || unsafe { IsWindow(hwnd) == 0 } {
+        return;
+    }
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
