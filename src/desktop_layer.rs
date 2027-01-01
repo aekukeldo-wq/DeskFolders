@@ -132,6 +132,12 @@ pub fn attach_windows(widgets: &[(String, f32, f32)]) {
         state.attached.clear();
     }
 
+    let live_titles: std::collections::HashSet<String> = widgets
+        .iter()
+        .map(|(id, _, _)| format!("DeskFoldersWidget-{id}"))
+        .collect();
+    state.attached.retain(|title, _| live_titles.contains(title));
+
     let mut targets = HashMap::with_capacity(widgets.len());
     for (id, x, y) in widgets {
         let title = format!("DeskFoldersWidget-{id}");

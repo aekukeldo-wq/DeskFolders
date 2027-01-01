@@ -57,7 +57,6 @@ impl DeskFoldersApp {
 
     fn desktop_widgets(&mut self, ctx: &egui::Context) {
         let mut geometry_updates = Vec::with_capacity(self.config.folders.len());
-        let mut closed_ids = Vec::new();
         let mut dropped_by_folder: Vec<(uuid::Uuid, Vec<PathBuf>)> = Vec::new();
         let mut launch_error = None;
         let mut attach_targets = Vec::with_capacity(self.config.folders.len());
@@ -75,11 +74,11 @@ impl DeskFoldersApp {
                 .with_transparent(true)
                 .with_decorations(false);
 
-            let (rect, close_requested, dropped) = ctx.show_viewport_immediate(viewport_id, builder, |widget_ctx, _class| {
-                let (outer_rect, inner_rect, close_requested, dropped) = widget_ctx.input(|input| {
+            let (rect, dropped) = ctx.show_viewport_immediate(viewport_id, builder, |widget_ctx, _class| {
+                let (outer_rect, inner_rect, dropped) = widget_ctx.input(|input| {
                     let viewport = input.viewport();
                     let dropped = input.raw.dropped_files.iter().filter_map(|file| file.path.clone()).collect::<Vec<_>>();
-                    (viewport.outer_rect, viewport.inner_rect, viewport.close_requested(), dropped)
+                    (viewport.outer_rect, viewport.inner_rect, dropped)
                 });
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE.fill(egui::Color32::from_rgba_unmultiplied(35, 38, 88, 224))
@@ -103,7 +102,7 @@ impl DeskFoldersApp {
                             }
                         });
                     });
-                (outer_rect.zip(inner_rect), close_requested, dropped)
+                (outer_rect.zip(inner_rect), dropped)
             });
 
             if let Some((outer, inner)) = rect {
@@ -111,7 +110,6 @@ impl DeskFoldersApp {
             }
             if !dropped.is_empty() { dropped_by_folder.push((folder.id, dropped)); }
             attach_targets.push((widget_id, folder.x, folder.y));
-            if close_requested { closed_ids.push(folder.id); }
         }
 
         #[cfg(target_os = "windows")]
@@ -139,10 +137,9 @@ impl DeskFoldersApp {
                 }
             }
         }
-        if !closed_ids.is_empty() {
-            self.config.folders.retain(|f| !closed_ids.contains(&f.id));
-            self.geometry_dirty = !self.persist();
-        } else if changed { self.geometry_dirty = true; }
+        // Native viewport close/recreate events must not delete persistent folder data.
+        // Folder deletion is handled explicitly by the manager's Delete button.
+        if changed { self.geometry_dirty = true; }
 
         if self.geometry_dirty && self.last_geometry_save.elapsed() >= Duration::from_millis(700) {
             if self.persist() { self.geometry_dirty = false; }

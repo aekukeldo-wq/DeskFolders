@@ -135,7 +135,7 @@ pub fn save_config(config: &AppConfig) -> Result<(), String> {
         let _ = fs::remove_file(&temp_path);
         return Err(format!("{} ({})", error, path.display()));
     }
-    if had_previous { let _ = fs::remove_file(backup_path); }
+    // Keep the previous valid configuration as a recovery copy.
     Ok(())
 }
 
