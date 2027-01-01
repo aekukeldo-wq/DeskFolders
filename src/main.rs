@@ -1,11 +1,15 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod app;
+#[cfg(target_os = "windows")]
+mod desktop_layer;
 mod model;
 
 use app::DeskFoldersApp;
 
 fn main() -> eframe::Result<()> {
+    #[cfg(target_os = "windows")]
+    desktop_layer::enable_per_monitor_dpi();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1120.0, 760.0])

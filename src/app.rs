@@ -1,4 +1,6 @@
 use crate::model::{load_config, save_config, AppConfig, Folder, ThemeMode};
+#[cfg(target_os = "windows")]
+use crate::desktop_layer;
 use eframe::egui::{self, Align, Layout, RichText};
 use std::time::{Duration, Instant};
 
@@ -13,8 +15,8 @@ pub struct DeskFoldersApp {
 impl DeskFoldersApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let (config, status) = match load_config() {
-            Ok(config) => (config, "Ready".to_owned()),
-            Err(error) => (AppConfig::default(), format!("Settings not loaded: {error}")),
+            Ok(config) => (config, "Готово".to_owned()),
+            Err(error) => (AppConfig::default(), format!("Не удалось загрузить настройки: {error}")),
         };
         Self::apply_theme(&cc.egui_ctx, config.theme);
         Self {
@@ -42,8 +44,8 @@ impl DeskFoldersApp {
 
     fn persist(&mut self) {
         match save_config(&self.config) {
-            Ok(()) => self.status = "Saved".into(),
-            Err(error) => self.status = format!("Save failed: {error}"),
+            Ok(()) => self.status = "Сохранено".into(),
+            Err(error) => self.status = format!("Ошибка сохранения: {error}"),
         }
     }
 
@@ -53,7 +55,7 @@ impl DeskFoldersApp {
         let x = ((48.0 + (n as f32 % 4.0) * 220.0) / step).round() * step;
         let y = ((48.0 + (n as f32 / 4.0).floor() * 170.0) / step).round() * step;
         let name = if self.new_folder_name.trim().is_empty() {
-            format!("New folder {}", n + 1)
+            format!("Новая папка {}", n + 1)
         } else {
             self.new_folder_name.trim().to_owned()
         };
@@ -75,8 +77,8 @@ impl DeskFoldersApp {
                 .with_min_inner_size([160.0, 100.0])
                 .with_resizable(true)
                 .with_transparent(true)
-                .with_decorations(true)
-                .with_window_level(egui::WindowLevel::AlwaysOnTop);
+                .with_decorations(false)
+                ;
 
             let (rect, close_requested) =
                 ctx.show_viewport_immediate(viewport_id, builder, |widget_ctx, _class| {
@@ -86,17 +88,17 @@ impl DeskFoldersApp {
                     });
 
                     egui::CentralPanel::default()
-                        .frame(egui::Frame::window(&widget_ctx.style()).inner_margin(12.0))
+                        .frame(egui::Frame::NONE.fill(egui::Color32::from_rgba_unmultiplied(35, 38, 88, 224)).stroke(egui::Stroke::new(1.2, egui::Color32::from_rgb(135, 123, 220))).corner_radius(egui::CornerRadius::same(22)).inner_margin(egui::Margin::same(16)))
                         .show(widget_ctx, |ui| {
                             ui.vertical(|ui| {
-                                ui.heading(RichText::new(&folder.name).strong().size(17.0));
+                                ui.heading(RichText::new(&folder.name).strong().size(19.0).color(egui::Color32::WHITE));
                                 ui.separator();
                                 if folder.items.is_empty() {
-                                    ui.label(RichText::new("No shortcuts yet").weak());
+                                    ui.label(RichText::new("Здесь пока нет приложений").weak().color(egui::Color32::from_gray(205)));
                                 } else {
                                     for item in &folder.items {
                                         ui.horizontal(|ui| {
-                                            ui.label("▢");
+                                            ui.label(RichText::new("●").color(egui::Color32::from_rgb(155, 130, 255)));
                                             ui.label(item);
                                         });
                                     }
@@ -110,6 +112,8 @@ impl DeskFoldersApp {
             if let Some((outer, inner)) = rect {
                 geometry_updates.push((folder.id, outer.min.x, outer.min.y, inner.width(), inner.height()));
             }
+            #[cfg(target_os = "windows")]
+            desktop_layer::attach_window_by_title(&folder.name, folder.x, folder.y);
             if close_requested {
                 closed_ids.push(folder.id);
             }
@@ -153,9 +157,9 @@ impl eframe::App for DeskFoldersApp {
         egui::TopBottomPanel::top("topbar").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("DeskFolders");
-                ui.label(RichText::new("DESKTOP FOLDERS").weak().small());
+                ui.label(RichText::new("ПАПКИ РАБОЧЕГО СТОЛА").weak().small());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Save").clicked() {
+                    if ui.button("Сохранить").clicked() {
                         self.persist();
                     }
                     ui.label(RichText::new(&self.status).weak().small());
@@ -168,30 +172,30 @@ impl eframe::App for DeskFoldersApp {
             .exact_width(270.0)
             .show(ctx, |ui| {
                 ui.add_space(12.0);
-                ui.label(RichText::new("DESKTOP").weak().small().strong());
-                ui.heading("Your folders");
-                ui.label("Folders open in separate always-on-top windows.");
+                ui.label(RichText::new("РАБОЧИЙ СТОЛ").weak().small().strong());
+                ui.heading("Мои папки");
+                ui.label("Папки размещаются непосредственно на рабочем столе.");
                 ui.add_space(18.0);
-                ui.label("Create folder");
+                ui.label("Создать папку");
                 ui.text_edit_singleline(&mut self.new_folder_name);
-                if ui.add_sized([ui.available_width(), 38.0], egui::Button::new("＋  Add folder")).clicked() {
+                if ui.add_sized([ui.available_width(), 38.0], egui::Button::new("＋  Создать папку")).clicked() {
                     self.add_folder();
                 }
 
                 ui.add_space(22.0);
                 ui.separator();
-                ui.label(RichText::new("APPEARANCE").weak().small().strong());
+                ui.label(RichText::new("ОФОРМЛЕНИЕ").weak().small().strong());
                 let mut theme = self.config.theme;
                 egui::ComboBox::from_id_salt("theme")
                     .selected_text(match theme {
-                        ThemeMode::Light => "Light",
-                        ThemeMode::Dark => "Dark",
-                        ThemeMode::System => "System",
+                        ThemeMode::Light => "Светлая",
+                        ThemeMode::Dark => "Тёмная",
+                        ThemeMode::System => "Системная",
                     })
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut theme, ThemeMode::System, "System");
-                        ui.selectable_value(&mut theme, ThemeMode::Light, "Light");
-                        ui.selectable_value(&mut theme, ThemeMode::Dark, "Dark");
+                        ui.selectable_value(&mut theme, ThemeMode::System, "Системная");
+                        ui.selectable_value(&mut theme, ThemeMode::Light, "Светлая");
+                        ui.selectable_value(&mut theme, ThemeMode::Dark, "Тёмная");
                     });
                 if theme != self.config.theme {
                     self.config.theme = theme;
@@ -200,7 +204,7 @@ impl eframe::App for DeskFoldersApp {
                 }
 
                 ui.add_space(14.0);
-                ui.label("New folder placement grid");
+                ui.label("Сетка размещения новых папок");
                 let mut step = self.config.grid_step.clamp(8.0, 32.0);
                 ui.add(egui::Slider::new(&mut step, 8.0..=32.0).step_by(1.0).suffix(" px"));
                 if (step - self.config.grid_step).abs() > f32::EPSILON {
@@ -210,7 +214,7 @@ impl eframe::App for DeskFoldersApp {
 
                 ui.add_space(18.0);
                 ui.separator();
-                ui.label(RichText::new("OPEN WIDGETS").weak().small().strong());
+                ui.label(RichText::new("ОТКРЫТЫЕ ПАПКИ").weak().small().strong());
                 for folder in &self.config.folders {
                     ui.label(format!("▦  {}", folder.name));
                 }
@@ -220,18 +224,18 @@ impl eframe::App for DeskFoldersApp {
             });
 
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("Desktop widgets");
-            ui.label("Folder windows stay above normal application windows.");
+            ui.heading("Папки рабочего стола");
+            ui.label("Группируйте приложения в удобные папки прямо на рабочем столе.");
             ui.add_space(12.0);
-            ui.label(format!("{} active folder widgets", self.config.folders.len()));
+            ui.label(format!("Активных папок: {}", self.config.folders.len()));
             ui.add_space(8.0);
             let mut remove_id = None;
             for folder in &self.config.folders {
                 ui.horizontal(|ui| {
                     ui.label("▦");
                     ui.label(RichText::new(&folder.name).strong());
-                    ui.label(RichText::new(format!("{} items", folder.items.len())).weak());
-                    if ui.small_button("Delete").clicked() {
+                    ui.label(RichText::new(format!("Элементов: {}", folder.items.len())).weak());
+                    if ui.small_button("Удалить").clicked() {
                         remove_id = Some(folder.id);
                     }
                 });

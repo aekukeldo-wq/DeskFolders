@@ -56,9 +56,9 @@ impl Default for AppConfig {
             theme: ThemeMode::System,
             grid_step: 16.0,
             folders: vec![
-                Folder { name: "Games".into(), items: vec!["Counter-Strike 2".into(), "Minecraft".into()], ..Folder::new("Games", 48.0, 48.0) },
-                Folder { name: "Creative".into(), items: vec!["Blender".into(), "Krita".into()], ..Folder::new("Creative", 240.0, 48.0) },
-                Folder { name: "Tools".into(), items: vec!["Settings".into(), "Terminal".into()], ..Folder::new("Tools", 432.0, 48.0) },
+                Folder { name: "Игры".into(), items: vec!["Counter-Strike 2".into(), "Minecraft".into()], ..Folder::new("Games", 48.0, 48.0) },
+                Folder { name: "Творчество".into(), items: vec!["Blender".into(), "Krita".into()], ..Folder::new("Creative", 240.0, 48.0) },
+                Folder { name: "Инструменты".into(), items: vec!["Settings".into(), "Terminal".into()], ..Folder::new("Tools", 432.0, 48.0) },
             ],
         }
     }
