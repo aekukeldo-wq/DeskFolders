@@ -5,12 +5,16 @@ use std::{
     ffi::{c_void, OsStr},
     iter,
     os::windows::ffi::OsStrExt,
+    path::Path,
     sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
 type Hwnd = *mut c_void;
 type Hrgn = *mut c_void;
+type Hicon = *mut c_void;
+type Hbitmap = *mut c_void;
+type Hdc = *mut c_void;
 type Bool = i32;
 type Lparam = isize;
 
@@ -21,6 +25,83 @@ struct WinRect {
     top: i32,
     right: i32,
     bottom: i32,
+}
+
+#[repr(C)]
+struct ShFileInfoW {
+    h_icon: Hicon,
+    i_icon: i32,
+    dw_attributes: u32,
+    sz_display_name: [u16; 260],
+    sz_type_name: [u16; 80],
+}
+
+impl Default for ShFileInfoW {
+    fn default() -> Self {
+        Self {
+            h_icon: std::ptr::null_mut(),
+            i_icon: 0,
+            dw_attributes: 0,
+            sz_display_name: [0; 260],
+            sz_type_name: [0; 80],
+        }
+    }
+}
+
+#[repr(C)]
+struct IconInfo {
+    f_icon: Bool,
+    x_hotspot: u32,
+    y_hotspot: u32,
+    hbm_mask: Hbitmap,
+    hbm_color: Hbitmap,
+}
+
+impl Default for IconInfo {
+    fn default() -> Self {
+        Self {
+            f_icon: 0,
+            x_hotspot: 0,
+            y_hotspot: 0,
+            hbm_mask: std::ptr::null_mut(),
+            hbm_color: std::ptr::null_mut(),
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct Bitmap {
+    bm_type: i32,
+    bm_width: i32,
+    bm_height: i32,
+    bm_width_bytes: i32,
+    bm_planes: u16,
+    bm_bits_pixel: u16,
+    bm_bits: *mut c_void,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct BitmapInfoHeader {
+    bi_size: u32,
+    bi_width: i32,
+    bi_height: i32,
+    bi_planes: u16,
+    bi_bit_count: u16,
+    bi_compression: u32,
+    bi_size_image: u32,
+    bi_x_pels_per_meter: i32,
+    bi_y_pels_per_meter: i32,
+    bi_clr_used: u32,
+    bi_clr_important: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct BitmapInfo {
+    bmi_header: BitmapInfoHeader,
+    bmi_colors: [u32; 1],
 }
 
 const GWL_EXSTYLE: i32 = -20;
@@ -38,6 +119,11 @@ const SW_SHOWNOACTIVATE: i32 = 4;
 
 const HWND_TOP: Hwnd = std::ptr::null_mut();
 const HWND_BOTTOM: Hwnd = 1 as Hwnd;
+
+const SHGFI_ICON: u32 = 0x0000_0100;
+const SHGFI_LARGEICON: u32 = 0x0000_0000;
+const BI_RGB: u32 = 0;
+const DIB_RGB_COLORS: u32 = 0;
 
 const CONFIG_RETRY_INTERVAL: Duration = Duration::from_millis(200);
 
@@ -70,6 +156,10 @@ extern "system" {
     fn GetDpiForWindow(hwnd: Hwnd) -> u32;
     fn SetLayeredWindowAttributes(hwnd: Hwnd, cr_key: u32, alpha: u8, flags: u32) -> Bool;
     fn SetWindowRgn(hwnd: Hwnd, h_rgn: Hrgn, b_redraw: Bool) -> i32;
+    fn GetIconInfo(h_icon: Hicon, icon_info: *mut IconInfo) -> Bool;
+    fn DestroyIcon(h_icon: Hicon) -> Bool;
+    fn GetDC(hwnd: Hwnd) -> Hdc;
+    fn ReleaseDC(hwnd: Hwnd, hdc: Hdc) -> i32;
 }
 
 #[link(name = "gdi32")]
@@ -82,6 +172,17 @@ extern "system" {
         w_ellipse: i32,
         h_ellipse: i32,
     ) -> Hrgn;
+    fn GetObjectW(h: Hbitmap, c: i32, pv: *mut c_void) -> i32;
+    fn GetDIBits(
+        hdc: Hdc,
+        hbm: Hbitmap,
+        start: u32,
+        c_lines: u32,
+        lpv_bits: *mut c_void,
+        lpbmi: *mut BitmapInfo,
+        usage: u32,
+    ) -> i32;
+    fn DeleteObject(ho: *mut c_void) -> Bool;
 }
 
 #[link(name = "shell32")]
@@ -94,6 +195,13 @@ extern "system" {
         dir: *const u16,
         show: i32,
     ) -> Hwnd;
+    fn SHGetFileInfoW(
+        psz_path: *const u16,
+        dw_file_attributes: u32,
+        psfi: *mut ShFileInfoW,
+        cb_file_info: u32,
+        u_flags: u32,
+    ) -> usize;
 }
 
 #[link(name = "advapi32")]
@@ -125,7 +233,6 @@ fn wide_os(value: &OsStr) -> Vec<u16> {
 }
 
 /// Reads Windows' current light/dark app theme from the registry.
-/// Returns `Some(true)` for dark mode, `Some(false)` for light mode.
 pub fn read_windows_dark_theme() -> Option<bool> {
     let sub_key = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
     let value_name = wide("AppsUseLightTheme");
@@ -149,6 +256,117 @@ pub fn read_windows_dark_theme() -> Option<bool> {
     }
 }
 
+/// Extracts the real Windows icon (.exe, .lnk, folder, file) as straight RGBA pixels.
+pub fn extract_icon_rgba(path: &Path) -> Option<(usize, usize, Vec<u8>)> {
+    let wide_path = wide_os(path.as_os_str());
+    let mut sfi = ShFileInfoW::default();
+    let res = unsafe {
+        SHGetFileInfoW(
+            wide_path.as_ptr(),
+            0,
+            &mut sfi,
+            std::mem::size_of::<ShFileInfoW>() as u32,
+            SHGFI_ICON | SHGFI_LARGEICON,
+        )
+    };
+    if res == 0 || sfi.h_icon.is_null() {
+        return None;
+    }
+
+    let mut info = IconInfo::default();
+    let ok = unsafe { GetIconInfo(sfi.h_icon, &mut info) };
+    if ok == 0 || info.hbm_color.is_null() {
+        unsafe {
+            if !info.hbm_mask.is_null() {
+                let _ = DeleteObject(info.hbm_mask);
+            }
+            if !info.hbm_color.is_null() {
+                let _ = DeleteObject(info.hbm_color);
+            }
+            let _ = DestroyIcon(sfi.h_icon);
+        }
+        return None;
+    }
+
+    let mut bmp = Bitmap::default();
+    let got = unsafe {
+        GetObjectW(
+            info.hbm_color,
+            std::mem::size_of::<Bitmap>() as i32,
+            &mut bmp as *mut Bitmap as *mut c_void,
+        )
+    };
+    if got == 0 || bmp.bm_width <= 0 || bmp.bm_height <= 0 {
+        unsafe {
+            let _ = DeleteObject(info.hbm_mask);
+            let _ = DeleteObject(info.hbm_color);
+            let _ = DestroyIcon(sfi.h_icon);
+        }
+        return None;
+    }
+
+    let w = bmp.bm_width as usize;
+    let h = bmp.bm_height as usize;
+    let mut pixels = vec![0u8; w * h * 4];
+    let mut bmi = BitmapInfo::default();
+    bmi.bmi_header = BitmapInfoHeader {
+        bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+        bi_width: w as i32,
+        bi_height: -(h as i32), // top-down DIB
+        bi_planes: 1,
+        bi_bit_count: 32,
+        bi_compression: BI_RGB,
+        bi_size_image: (w * h * 4) as u32,
+        ..Default::default()
+    };
+
+    let hdc = unsafe { GetDC(std::ptr::null_mut()) };
+    let lines = if !hdc.is_null() {
+        unsafe {
+            GetDIBits(
+                hdc,
+                info.hbm_color,
+                0,
+                h as u32,
+                pixels.as_mut_ptr() as *mut c_void,
+                &mut bmi,
+                DIB_RGB_COLORS,
+            )
+        }
+    } else {
+        0
+    };
+
+    unsafe {
+        if !hdc.is_null() {
+            let _ = ReleaseDC(std::ptr::null_mut(), hdc);
+        }
+        let _ = DeleteObject(info.hbm_mask);
+        let _ = DeleteObject(info.hbm_color);
+        let _ = DestroyIcon(sfi.h_icon);
+    }
+
+    if lines == 0 {
+        return None;
+    }
+
+    // BGRA -> RGBA and guard against all-zero alpha on legacy icons.
+    let mut any_alpha = false;
+    for px in pixels.chunks_exact_mut(4) {
+        px.swap(0, 2);
+        if px[3] != 0 {
+            any_alpha = true;
+        }
+    }
+    if !any_alpha {
+        for px in pixels.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+    }
+
+    Some((w, h, pixels))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct AppliedShape {
     hwnd: usize,
@@ -162,7 +380,7 @@ struct StyleRequest {
     titles: HashSet<String>,
     keep_behind: bool,
     bring_to_front: bool,
-    opacity: u8,
+    alpha: u8,
     corner_radius: u8,
     prev_shapes: HashMap<String, AppliedShape>,
     new_shapes: HashMap<String, AppliedShape>,
@@ -170,7 +388,7 @@ struct StyleRequest {
 
 unsafe fn apply_round_region_and_alpha(
     hwnd: Hwnd,
-    opacity: u8,
+    alpha: u8,
     corner_radius: u8,
     prev: Option<AppliedShape>,
 ) -> AppliedShape {
@@ -184,21 +402,23 @@ unsafe fn apply_round_region_and_alpha(
         width: w,
         height: h,
         radius: corner_radius,
-        alpha: opacity,
+        alpha,
     };
 
     if prev.is_none_or(|p| p.hwnd != shape.hwnd || p.alpha != shape.alpha) {
-        let _ = SetLayeredWindowAttributes(hwnd, 0, opacity, LWA_ALPHA);
+        let _ = SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
     }
 
     if prev.is_none_or(|p| {
-        p.hwnd != shape.hwnd || p.width != shape.width || p.height != shape.height || p.radius != shape.radius
+        p.hwnd != shape.hwnd
+            || p.width != shape.width
+            || p.height != shape.height
+            || p.radius != shape.radius
     }) {
         let dpi = GetDpiForWindow(hwnd).max(96) as f32;
         let ellipse = ((corner_radius as f32 * dpi / 96.0) * 2.0).round() as i32;
         let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, ellipse, ellipse);
         if !rgn.is_null() {
-            // On success, Windows takes ownership of the region handle.
             let _ = SetWindowRgn(hwnd, rgn, 1);
         }
     }
@@ -222,18 +442,48 @@ unsafe extern "system" fn configure_matching(hwnd: Hwnd, data: Lparam) -> Bool {
         return 1;
     }
 
-    // Native top-level tool window with REAL DWM whole-window alpha (WS_EX_LAYERED)
-    // and crisp OS-level rounded corners (SetWindowRgn / CreateRoundRectRgn).
-    // Works reliably on every Windows 10/11 OpenGL driver with zero black corners.
     let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-    let desired = (ex_style | WS_EX_TOOLWINDOW | WS_EX_LAYERED) & !WS_EX_APPWINDOW;
+    // Only apply WS_EX_LAYERED when actually translucent (keeps crisp ClearType text at 0% transparency).
+    let wants_layered = request.alpha < 255;
+    let mut desired = (ex_style | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW;
+    if wants_layered {
+        desired |= WS_EX_LAYERED;
+    } else {
+        desired &= !WS_EX_LAYERED;
+    }
     let style_changed = desired != ex_style;
     if style_changed {
         let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired);
     }
 
     let prev = request.prev_shapes.get(&title).copied();
-    let shape = apply_round_region_and_alpha(hwnd, request.opacity, request.corner_radius, prev);
+    let shape = if wants_layered {
+        apply_round_region_and_alpha(hwnd, request.alpha, request.corner_radius, prev)
+    } else {
+        // Still apply rounded region with zero alpha overhead.
+        let mut rect = WinRect::default();
+        let _ = GetWindowRect(hwnd, &mut rect);
+        let w = (rect.right - rect.left).max(1);
+        let h = (rect.bottom - rect.top).max(1);
+        let s = AppliedShape {
+            hwnd: hwnd as usize,
+            width: w,
+            height: h,
+            radius: request.corner_radius,
+            alpha: 255,
+        };
+        if prev.is_none_or(|p| {
+            p.hwnd != s.hwnd || p.width != s.width || p.height != s.height || p.radius != s.radius
+        }) {
+            let dpi = GetDpiForWindow(hwnd).max(96) as f32;
+            let ellipse = ((request.corner_radius as f32 * dpi / 96.0) * 2.0).round() as i32;
+            let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, ellipse, ellipse);
+            if !rgn.is_null() {
+                let _ = SetWindowRgn(hwnd, rgn, 1);
+            }
+        }
+        s
+    };
     request.new_shapes.insert(title.clone(), shape);
 
     if request.bring_to_front {
@@ -276,20 +526,18 @@ unsafe extern "system" fn configure_matching(hwnd: Hwnd, data: Lparam) -> Bool {
 struct WindowState {
     last_scan: Option<Instant>,
     last_keep_behind: bool,
-    last_opacity: u8,
+    last_alpha: u8,
     last_corner_radius: u8,
     shapes: HashMap<String, AppliedShape>,
 }
 
 static WINDOW_STATE: OnceLock<Mutex<WindowState>> = OnceLock::new();
 
-/// Configures widget windows (toolwindow style, real OS transparency, rounded clipping region).
-/// Returns `true` when all requested `force_bring_to_front` windows were found and raised.
 pub fn sync_widget_windows(
     widget_ids: &[String],
     keep_behind: bool,
     force_bring_to_front: bool,
-    opacity: u8,
+    alpha: u8,
     corner_radius: u8,
 ) -> bool {
     if widget_ids.is_empty() {
@@ -300,7 +548,7 @@ pub fn sync_widget_windows(
         Mutex::new(WindowState {
             last_scan: None,
             last_keep_behind: false,
-            last_opacity: 0,
+            last_alpha: 0,
             last_corner_radius: 0,
             shapes: HashMap::new(),
         })
@@ -317,8 +565,7 @@ pub fn sync_widget_windows(
     state.shapes.retain(|title, _| live_titles.contains(title));
 
     let mode_changed = state.last_keep_behind != keep_behind;
-    let appearance_changed =
-        state.last_opacity != opacity || state.last_corner_radius != corner_radius;
+    let appearance_changed = state.last_alpha != alpha || state.last_corner_radius != corner_radius;
 
     let mut targets = HashSet::with_capacity(widget_ids.len());
     for title in &live_titles {
@@ -359,7 +606,7 @@ pub fn sync_widget_windows(
         titles: targets,
         keep_behind,
         bring_to_front: force_bring_to_front,
-        opacity,
+        alpha,
         corner_radius,
         prev_shapes,
         new_shapes: HashMap::new(),
@@ -368,7 +615,7 @@ pub fn sync_widget_windows(
         let _ = EnumWindows(Some(configure_matching), &mut request as *mut StyleRequest as Lparam);
     }
     state.last_keep_behind = keep_behind;
-    state.last_opacity = opacity;
+    state.last_alpha = alpha;
     state.last_corner_radius = corner_radius;
     state.last_scan = Some(now);
     state.shapes.extend(request.new_shapes);

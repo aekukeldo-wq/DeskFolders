@@ -57,15 +57,16 @@ pub struct Folder {
     pub shortcuts: Vec<Shortcut>,
 }
 
-pub const COMPACT_WIDTH: f32 = 136.0;
+pub const COMPACT_WIDTH: f32 = 140.0;
 pub const COMPACT_HEIGHT: f32 = 166.0;
 pub const DEFAULT_EXPANDED_WIDTH: f32 = 430.0;
-pub const DEFAULT_EXPANDED_HEIGHT: f32 = 196.0;
+pub const DEFAULT_EXPANDED_HEIGHT: f32 = 200.0;
 pub const DEFAULT_FOLDER_WIDTH: f32 = DEFAULT_EXPANDED_WIDTH;
 pub const DEFAULT_FOLDER_HEIGHT: f32 = DEFAULT_EXPANDED_HEIGHT;
-pub const MIN_GRID_STEP: f32 = 8.0;
-pub const MAX_GRID_STEP: f32 = 64.0;
-pub const DEFAULT_WIDGET_OPACITY: u8 = 208;
+pub const MIN_GRID_STEP: f32 = 4.0;
+pub const MAX_GRID_STEP: f32 = 128.0;
+/// 0 = полностью непрозрачная, 100 = максимально прозрачная.
+pub const DEFAULT_TRANSPARENCY_PCT: u8 = 18;
 pub const DEFAULT_CORNER_RADIUS: u8 = 24;
 
 fn default_folder_width() -> f32 {
@@ -76,8 +77,8 @@ fn default_folder_height() -> f32 {
     DEFAULT_EXPANDED_HEIGHT
 }
 
-fn default_widget_opacity() -> u8 {
-    DEFAULT_WIDGET_OPACITY
+fn default_transparency_pct() -> u8 {
+    DEFAULT_TRANSPARENCY_PCT
 }
 
 fn default_corner_radius() -> u8 {
@@ -118,20 +119,29 @@ pub struct AppConfig {
     pub grid_step: f32,
     #[serde(default)]
     pub keep_behind_windows: bool,
-    #[serde(default = "default_widget_opacity")]
-    pub widget_opacity: u8,
+    /// Transparency percentage: 0 = fully opaque, 100 = maximally transparent.
+    #[serde(default = "default_transparency_pct")]
+    pub transparency_pct: u8,
     #[serde(default = "default_corner_radius")]
     pub corner_radius: u8,
     pub folders: Vec<Folder>,
+}
+
+impl AppConfig {
+    /// Converts 0..=100 transparency % to Win32 window alpha (255 = opaque, 45 = most transparent).
+    pub fn window_alpha(&self) -> u8 {
+        let t = self.transparency_pct.clamp(0, 100) as f32 / 100.0;
+        (255.0 - t * 210.0).round().clamp(45.0, 255.0) as u8
+    }
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
             theme: ThemeMode::Dark,
-            grid_step: 16.0,
+            grid_step: 24.0,
             keep_behind_windows: false,
-            widget_opacity: DEFAULT_WIDGET_OPACITY,
+            transparency_pct: DEFAULT_TRANSPARENCY_PCT,
             corner_radius: DEFAULT_CORNER_RADIUS,
             folders: vec![
                 Folder::new("Игры", 48.0, 48.0),
@@ -142,6 +152,11 @@ impl Default for AppConfig {
     }
 }
 
+pub fn snap_to_grid(value: f32, step: f32) -> f32 {
+    let s = step.clamp(MIN_GRID_STEP, MAX_GRID_STEP);
+    (value / s).round() * s
+}
+
 fn config_path() -> Option<PathBuf> {
     ProjectDirs::from("com", "DeskFolders", "DeskFolders")
         .map(|p| p.config_dir().join("settings.json"))
@@ -149,7 +164,7 @@ fn config_path() -> Option<PathBuf> {
 
 fn normalize_config(mut config: AppConfig) -> AppConfig {
     config.grid_step = config.grid_step.clamp(MIN_GRID_STEP, MAX_GRID_STEP);
-    config.widget_opacity = config.widget_opacity.clamp(110, 250);
+    config.transparency_pct = config.transparency_pct.clamp(0, 100);
     config.corner_radius = config.corner_radius.clamp(8, 36);
     for folder in &mut config.folders {
         if !folder.x.is_finite() || folder.x < -10_000.0 || folder.x > 100_000.0 {
@@ -223,7 +238,6 @@ pub fn save_config(config: &AppConfig) -> Result<(), String> {
         let _ = fs::remove_file(&temp_path);
         return Err(format!("{} ({})", error, path.display()));
     }
-    // Keep the previous valid configuration as a recovery copy.
     Ok(())
 }
 
@@ -271,6 +285,21 @@ mod tests {
                 right.name
             );
         }
+    }
+
+    #[test]
+    fn transparency_pct_maps_correctly() {
+        let mut c = AppConfig::default();
+        c.transparency_pct = 0;
+        assert_eq!(c.window_alpha(), 255);
+        c.transparency_pct = 100;
+        assert_eq!(c.window_alpha(), 45);
+    }
+
+    #[test]
+    fn snap_to_grid_rounds_to_nearest_step() {
+        assert_eq!(snap_to_grid(53.0, 24.0), 48.0);
+        assert_eq!(snap_to_grid(65.0, 24.0), 72.0);
     }
 
     #[test]
