@@ -20,6 +20,7 @@ struct ActiveDrag {
     folder_id: Uuid,
     start_cursor_px: (i32, i32),
     start_win_px: (i32, i32),
+    last_applied_px: (i32, i32),
 }
 
 pub struct DeskFoldersApp {
@@ -367,12 +368,13 @@ impl DeskFoldersApp {
             }
         }
 
-        // Handle active grid-locked drag in real time (zero sliding freely, zero post-drop jump).
+        // Handle active grid-locked drag in real time with zero feedback loop and low CPU.
         #[cfg(target_os = "windows")]
         let mut drag_finished = false;
         #[cfg(target_os = "windows")]
-        if let Some(drag) = self.active_drag {
-            if desktop_layer::is_left_mouse_down() {
+        if let Some(drag) = &mut self.active_drag {
+            let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+            if !esc && desktop_layer::is_left_mouse_down() {
                 if let Some(cursor) = desktop_layer::get_cursor_pos_px() {
                     let step_i = grid_step.round().max(1.0) as i32;
                     let dx = cursor.0 - drag.start_cursor_px.0;
@@ -381,9 +383,15 @@ impl DeskFoldersApp {
                     let raw_y = drag.start_win_px.1 + dy;
                     let snapped_x = ((raw_x as f32 / step_i as f32).round() as i32) * step_i;
                     let snapped_y = ((raw_y as f32 / step_i as f32).round() as i32) * step_i;
-                    let wid = drag.folder_id.to_string();
-                    desktop_layer::set_window_pos_px(&wid, snapped_x, snapped_y);
-                    ctx.request_repaint();
+                    if (snapped_x, snapped_y) != drag.last_applied_px {
+                        let wid = drag.folder_id.to_string();
+                        desktop_layer::set_window_pos_px(&wid, snapped_x, snapped_y);
+                        drag.last_applied_px = (snapped_x, snapped_y);
+                    }
+                    // Throttled ~60Hz poll instead of uncapped 100% CPU spin.
+                    ctx.request_repaint_after(Duration::from_millis(16));
+                } else {
+                    drag_finished = true;
                 }
             } else {
                 drag_finished = true;
@@ -558,24 +566,28 @@ impl DeskFoldersApp {
             widget_ids.push(widget_id);
         }
 
-        if let Some(id) = start_drag_for {
-            #[cfg(target_os = "windows")]
-            {
-                let wid = id.to_string();
-                if let (Some(cursor), Some(win)) = (
-                    desktop_layer::get_cursor_pos_px(),
-                    desktop_layer::get_window_pos_px(&wid),
-                ) {
-                    self.active_drag = Some(ActiveDrag {
-                        folder_id: id,
-                        start_cursor_px: cursor,
-                        start_win_px: win,
-                    });
+        if self.active_drag.is_none() {
+            if let Some(id) = start_drag_for {
+                #[cfg(target_os = "windows")]
+                {
+                    let wid = id.to_string();
+                    if let (Some(cursor), Some(win)) = (
+                        desktop_layer::get_cursor_pos_px(),
+                        desktop_layer::get_window_pos_px(&wid),
+                    ) {
+                        self.active_drag = Some(ActiveDrag {
+                            folder_id: id,
+                            start_cursor_px: cursor,
+                            start_win_px: win,
+                            last_applied_px: win,
+                        });
+                        ctx.request_repaint_after(Duration::from_millis(16));
+                    }
                 }
-            }
-            #[cfg(not(target_os = "windows"))]
-            {
-                let _ = id;
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let _ = id;
+                }
             }
         }
 
@@ -627,8 +639,12 @@ impl DeskFoldersApp {
             self.status = error;
         }
 
+        let dragging_id = self.active_drag.map(|d| d.folder_id);
         let mut changed = false;
         for (id, x, y) in geometry_updates {
+            if dragging_id == Some(id) {
+                continue;
+            }
             if !x.is_finite() || !y.is_finite() || x < -10_000.0 || y < -10_000.0 {
                 continue;
             }
