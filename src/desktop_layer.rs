@@ -24,6 +24,7 @@ extern "system" {
     fn FindWindowExW(parent: Hwnd, child_after: Hwnd, class_name: *const u16, window_name: *const u16) -> Hwnd;
     fn SendMessageTimeoutW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize, flags: u32, timeout: u32, result: *mut usize) -> isize;
     fn EnumWindows(callback: Option<unsafe extern "system" fn(Hwnd, Lparam) -> Bool>, param: Lparam) -> Bool;
+    fn EnumChildWindows(parent: Hwnd, callback: Option<unsafe extern "system" fn(Hwnd, Lparam) -> Bool>, param: Lparam) -> Bool;
     fn GetWindowTextLengthW(hwnd: Hwnd) -> i32;
     fn GetWindowTextW(hwnd: Hwnd, text: *mut u16, max_count: i32) -> i32;
     fn SetParent(child: Hwnd, new_parent: Hwnd) -> Hwnd;
@@ -94,5 +95,5 @@ struct Request { title: String, x: i32, y: i32 }
 
 pub fn attach_window_by_title(title: &str, x: f32, y: f32) {
     let request = Request { title: title.to_owned(), x: x.round() as i32, y: y.round() as i32 };
-    unsafe { let _ = EnumWindows(Some(attach_matching), &request as *const Request as Lparam); }
+    unsafe { let _ = EnumChildWindows(std::ptr::null_mut(), Some(attach_matching), &request as *const Request as Lparam); }
 }
