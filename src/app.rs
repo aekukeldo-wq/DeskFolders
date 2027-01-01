@@ -52,19 +52,18 @@ impl DeskFoldersApp {
         #[cfg(target_os = "windows")]
         { desktop_layer::launch_path(path) }
         #[cfg(not(target_os = "windows"))]
-        {
-            std::process::Command::new("xdg-open").arg(path).spawn()
-                .map(|_| ()).map_err(|e| format!("Не удалось открыть файл: {e}"))
-        }
+        { std::process::Command::new("xdg-open").arg(path).spawn().map(|_| ()).map_err(|e| format!("Не удалось открыть файл: {e}")) }
     }
 
     fn desktop_widgets(&mut self, ctx: &egui::Context) {
-        let mut geometry_updates = Vec::new();
+        let mut geometry_updates = Vec::with_capacity(self.config.folders.len());
         let mut closed_ids = Vec::new();
         let mut dropped_by_folder: Vec<(uuid::Uuid, Vec<PathBuf>)> = Vec::new();
         let mut launch_error = None;
+        let mut attach_targets = Vec::with_capacity(self.config.folders.len());
 
-        for folder in self.config.folders.clone() {
+        // Borrow the existing folder list instead of cloning every folder and all its shortcuts every frame.
+        for folder in &self.config.folders {
             let widget_id = folder.id.to_string();
             let viewport_id = egui::ViewportId::from_hash_of(folder.id);
             let builder = egui::ViewportBuilder::default()
@@ -111,10 +110,12 @@ impl DeskFoldersApp {
                 geometry_updates.push((folder.id, outer.min.x, outer.min.y, inner.width(), inner.height()));
             }
             if !dropped.is_empty() { dropped_by_folder.push((folder.id, dropped)); }
-            #[cfg(target_os = "windows")]
-            desktop_layer::attach_window(&widget_id, folder.x, folder.y);
+            attach_targets.push((widget_id, folder.x, folder.y));
             if close_requested { closed_ids.push(folder.id); }
         }
+
+        #[cfg(target_os = "windows")]
+        desktop_layer::attach_windows(&attach_targets);
 
         for (folder_id, paths) in dropped_by_folder {
             if let Some(folder) = self.config.folders.iter_mut().find(|f| f.id == folder_id) {
