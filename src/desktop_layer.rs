@@ -10,12 +10,24 @@ use std::{
 };
 
 type Hwnd = *mut c_void;
+type Hrgn = *mut c_void;
 type Bool = i32;
 type Lparam = isize;
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct WinRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
 
 const GWL_EXSTYLE: i32 = -20;
 const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
 const WS_EX_APPWINDOW: isize = 0x0004_0000;
+const WS_EX_LAYERED: isize = 0x0008_0000;
+const LWA_ALPHA: u32 = 0x0000_0002;
 
 const SWP_NOSIZE: u32 = 0x0001;
 const SWP_NOMOVE: u32 = 0x0002;
@@ -27,7 +39,7 @@ const SW_SHOWNOACTIVATE: i32 = 4;
 const HWND_TOP: Hwnd = std::ptr::null_mut();
 const HWND_BOTTOM: Hwnd = 1 as Hwnd;
 
-const CONFIG_RETRY_INTERVAL: Duration = Duration::from_millis(250);
+const CONFIG_RETRY_INTERVAL: Duration = Duration::from_millis(200);
 
 const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as i32 as isize;
 const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
@@ -54,6 +66,22 @@ extern "system" {
     ) -> Bool;
     fn ShowWindow(hwnd: Hwnd, cmd_show: i32) -> Bool;
     fn IsWindow(hwnd: Hwnd) -> Bool;
+    fn GetWindowRect(hwnd: Hwnd, rect: *mut WinRect) -> Bool;
+    fn GetDpiForWindow(hwnd: Hwnd) -> u32;
+    fn SetLayeredWindowAttributes(hwnd: Hwnd, cr_key: u32, alpha: u8, flags: u32) -> Bool;
+    fn SetWindowRgn(hwnd: Hwnd, h_rgn: Hrgn, b_redraw: Bool) -> i32;
+}
+
+#[link(name = "gdi32")]
+extern "system" {
+    fn CreateRoundRectRgn(
+        x1: i32,
+        y1: i32,
+        x2: i32,
+        y2: i32,
+        w_ellipse: i32,
+        h_ellipse: i32,
+    ) -> Hrgn;
 }
 
 #[link(name = "shell32")]
@@ -121,11 +149,61 @@ pub fn read_windows_dark_theme() -> Option<bool> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct AppliedShape {
+    hwnd: usize,
+    width: i32,
+    height: i32,
+    radius: u8,
+    alpha: u8,
+}
+
 struct StyleRequest {
     titles: HashSet<String>,
     keep_behind: bool,
     bring_to_front: bool,
-    configured: HashMap<String, usize>,
+    opacity: u8,
+    corner_radius: u8,
+    prev_shapes: HashMap<String, AppliedShape>,
+    new_shapes: HashMap<String, AppliedShape>,
+}
+
+unsafe fn apply_round_region_and_alpha(
+    hwnd: Hwnd,
+    opacity: u8,
+    corner_radius: u8,
+    prev: Option<AppliedShape>,
+) -> AppliedShape {
+    let mut rect = WinRect::default();
+    let _ = GetWindowRect(hwnd, &mut rect);
+    let w = (rect.right - rect.left).max(1);
+    let h = (rect.bottom - rect.top).max(1);
+
+    let shape = AppliedShape {
+        hwnd: hwnd as usize,
+        width: w,
+        height: h,
+        radius: corner_radius,
+        alpha: opacity,
+    };
+
+    if prev.is_none_or(|p| p.hwnd != shape.hwnd || p.alpha != shape.alpha) {
+        let _ = SetLayeredWindowAttributes(hwnd, 0, opacity, LWA_ALPHA);
+    }
+
+    if prev.is_none_or(|p| {
+        p.hwnd != shape.hwnd || p.width != shape.width || p.height != shape.height || p.radius != shape.radius
+    }) {
+        let dpi = GetDpiForWindow(hwnd).max(96) as f32;
+        let ellipse = ((corner_radius as f32 * dpi / 96.0) * 2.0).round() as i32;
+        let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, ellipse, ellipse);
+        if !rgn.is_null() {
+            // On success, Windows takes ownership of the region handle.
+            let _ = SetWindowRgn(hwnd, rgn, 1);
+        }
+    }
+
+    shape
 }
 
 unsafe extern "system" fn configure_matching(hwnd: Hwnd, data: Lparam) -> Bool {
@@ -144,15 +222,19 @@ unsafe extern "system" fn configure_matching(hwnd: Hwnd, data: Lparam) -> Bool {
         return 1;
     }
 
-    // Keep widget windows as top-level tool windows (NO SetParent to WorkerW).
-    // Reparenting live transparent OpenGL/winit windows into WorkerW makes them
-    // disappear behind the desktop wallpaper or lose DWM transparency on Windows 10/11.
+    // Native top-level tool window with REAL DWM whole-window alpha (WS_EX_LAYERED)
+    // and crisp OS-level rounded corners (SetWindowRgn / CreateRoundRectRgn).
+    // Works reliably on every Windows 10/11 OpenGL driver with zero black corners.
     let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-    let desired = (ex_style | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW;
+    let desired = (ex_style | WS_EX_TOOLWINDOW | WS_EX_LAYERED) & !WS_EX_APPWINDOW;
     let style_changed = desired != ex_style;
     if style_changed {
         let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired);
     }
+
+    let prev = request.prev_shapes.get(&title).copied();
+    let shape = apply_round_region_and_alpha(hwnd, request.opacity, request.corner_radius, prev);
+    request.new_shapes.insert(title.clone(), shape);
 
     if request.bring_to_front {
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -187,7 +269,6 @@ unsafe extern "system" fn configure_matching(hwnd: Hwnd, data: Lparam) -> Bool {
         );
     }
 
-    request.configured.insert(title.clone(), hwnd as usize);
     request.titles.remove(&title);
     if request.titles.is_empty() { 0 } else { 1 }
 }
@@ -195,17 +276,21 @@ unsafe extern "system" fn configure_matching(hwnd: Hwnd, data: Lparam) -> Bool {
 struct WindowState {
     last_scan: Option<Instant>,
     last_keep_behind: bool,
-    configured: HashMap<String, usize>,
+    last_opacity: u8,
+    last_corner_radius: u8,
+    shapes: HashMap<String, AppliedShape>,
 }
 
 static WINDOW_STATE: OnceLock<Mutex<WindowState>> = OnceLock::new();
 
-/// Configures widget windows. Returns `true` when all requested `force_bring_to_front`
-/// windows were found and raised (so newly created windows can retry on the next tick).
+/// Configures widget windows (toolwindow style, real OS transparency, rounded clipping region).
+/// Returns `true` when all requested `force_bring_to_front` windows were found and raised.
 pub fn sync_widget_windows(
     widget_ids: &[String],
     keep_behind: bool,
     force_bring_to_front: bool,
+    opacity: u8,
+    corner_radius: u8,
 ) -> bool {
     if widget_ids.is_empty() {
         return true;
@@ -215,7 +300,9 @@ pub fn sync_widget_windows(
         Mutex::new(WindowState {
             last_scan: None,
             last_keep_behind: false,
-            configured: HashMap::new(),
+            last_opacity: 0,
+            last_corner_radius: 0,
+            shapes: HashMap::new(),
         })
     });
     let mut state = match state.lock() {
@@ -227,14 +314,30 @@ pub fn sync_widget_windows(
         .iter()
         .map(|id| format!("DeskFoldersWidget-{id}"))
         .collect();
-    state.configured.retain(|title, _| live_titles.contains(title));
+    state.shapes.retain(|title, _| live_titles.contains(title));
 
     let mode_changed = state.last_keep_behind != keep_behind;
+    let appearance_changed =
+        state.last_opacity != opacity || state.last_corner_radius != corner_radius;
+
     let mut targets = HashSet::with_capacity(widget_ids.len());
     for title in &live_titles {
-        let hwnd = state.configured.get(title).copied().unwrap_or(0) as Hwnd;
-        let is_valid = !hwnd.is_null() && unsafe { IsWindow(hwnd) != 0 };
-        if force_bring_to_front || mode_changed || !is_valid {
+        if let Some(shape) = state.shapes.get(title) {
+            let hwnd = shape.hwnd as Hwnd;
+            let is_valid = !hwnd.is_null() && unsafe { IsWindow(hwnd) != 0 };
+            let resized = if is_valid {
+                let mut rect = WinRect::default();
+                unsafe {
+                    let _ = GetWindowRect(hwnd, &mut rect);
+                }
+                (rect.right - rect.left) != shape.width || (rect.bottom - rect.top) != shape.height
+            } else {
+                false
+            };
+            if force_bring_to_front || mode_changed || appearance_changed || !is_valid || resized {
+                targets.insert(title.clone());
+            }
+        } else {
             targets.insert(title.clone());
         }
     }
@@ -243,6 +346,7 @@ pub fn sync_widget_windows(
         return true;
     }
     if !mode_changed
+        && !appearance_changed
         && state
             .last_scan
             .is_some_and(|last| now.duration_since(last) < CONFIG_RETRY_INTERVAL)
@@ -250,18 +354,24 @@ pub fn sync_widget_windows(
         return !force_bring_to_front;
     }
 
+    let prev_shapes = state.shapes.clone();
     let mut request = StyleRequest {
         titles: targets,
         keep_behind,
         bring_to_front: force_bring_to_front,
-        configured: HashMap::new(),
+        opacity,
+        corner_radius,
+        prev_shapes,
+        new_shapes: HashMap::new(),
     };
     unsafe {
         let _ = EnumWindows(Some(configure_matching), &mut request as *mut StyleRequest as Lparam);
     }
     state.last_keep_behind = keep_behind;
+    state.last_opacity = opacity;
+    state.last_corner_radius = corner_radius;
     state.last_scan = Some(now);
-    state.configured.extend(request.configured);
+    state.shapes.extend(request.new_shapes);
     request.titles.is_empty()
 }
 

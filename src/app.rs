@@ -5,8 +5,8 @@ use crate::model::{
 #[cfg(target_os = "windows")]
 use crate::desktop_layer;
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Pos2, Rect,
-    RichText, Sense, Stroke, StrokeKind, Vec2,
+    self, Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Pos2, Rect, RichText,
+    Sense, Stroke, StrokeKind, Vec2,
 };
 use std::{
     path::PathBuf,
@@ -135,7 +135,7 @@ impl DeskFoldersApp {
             Color32::from_rgb(24, 148, 176),  // Teal
             Color32::from_rgb(42, 168, 92),   // Emerald
             Color32::from_rgb(228, 126, 36),  // Amber / Blender
-            Color32::from_rgb(38, 42, 68),    // Deep slate / Epic
+            Color32::from_rgb(44, 52, 82),    // Deep slate / Epic
             Color32::from_rgb(86, 102, 224),  // Discord blurple
         ];
         let mut hash: usize = 5381;
@@ -176,7 +176,6 @@ impl DeskFoldersApp {
         let cr = CornerRadius::same(radius);
         painter.rect_filled(rect, cr, bg);
 
-        // Subtle top highlight sheen for a modern app-icon look.
         let highlight = Rect::from_min_max(
             rect.min,
             Pos2::new(rect.max.x, rect.min.y + rect.height() * 0.45),
@@ -189,19 +188,21 @@ impl DeskFoldersApp {
                 sw: 0,
                 se: 0,
             },
-            Color32::from_rgba_unmultiplied(255, 255, 255, if hovered { 34 } else { 18 }),
+            Color32::from_rgba_unmultiplied(255, 255, 255, if hovered { 38 } else { 20 }),
         );
 
-        let border_alpha = if hovered { 180 } else { 55 };
+        let border_alpha = if hovered { 190 } else { 65 };
         painter.rect_stroke(
             rect,
             cr,
-            Stroke::new(if hovered { 1.5 } else { 0.8 }, Color32::from_rgba_unmultiplied(255, 255, 255, border_alpha)),
+            Stroke::new(
+                if hovered { 1.5 } else { 0.8 },
+                Color32::from_rgba_unmultiplied(255, 255, 255, border_alpha),
+            ),
             StrokeKind::Inside,
         );
 
         if shortcut.is_dir {
-            // Crisp vector folder silhouette (no tofu emoji).
             let w = rect.width() * 0.56;
             let h = rect.height() * 0.40;
             let cx = rect.center().x;
@@ -211,7 +212,11 @@ impl DeskFoldersApp {
                 Pos2::new(body.min.x, body.min.y - h * 0.22),
                 Vec2::new(w * 0.44, h * 0.30),
             );
-            painter.rect_filled(tab, CornerRadius::same(2), Color32::from_rgba_unmultiplied(255, 255, 255, 220));
+            painter.rect_filled(
+                tab,
+                CornerRadius::same(2),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 220),
+            );
             painter.rect_filled(body, CornerRadius::same(3), Color32::WHITE);
         } else {
             let label = Self::monogram(&shortcut.name);
@@ -237,22 +242,23 @@ impl DeskFoldersApp {
         painter.line_segment([p3, p4], stroke);
     }
 
-    fn card_colors(&self, dark: bool, hovering_files: bool) -> (Color32, Stroke) {
-        let alpha = self.config.widget_opacity.clamp(110, 250);
+    /// Solid RGB fills because real whole-window transparency is applied at the OS level
+    /// via WS_EX_LAYERED + SetLayeredWindowAttributes (no blending over a black OpenGL buffer).
+    fn card_colors(dark: bool, hovering_files: bool) -> (Color32, Stroke) {
         if dark {
-            let fill = Color32::from_rgba_unmultiplied(30, 32, 64, alpha);
+            let fill = Color32::from_rgb(32, 34, 66);
             let border = if hovering_files {
-                Stroke::new(2.0, Color32::from_rgb(155, 135, 255))
+                Stroke::new(2.2, Color32::from_rgb(155, 135, 255))
             } else {
-                Stroke::new(1.1, Color32::from_rgba_unmultiplied(196, 202, 255, 76))
+                Stroke::new(1.2, Color32::from_rgb(82, 86, 136))
             };
             (fill, border)
         } else {
-            let fill = Color32::from_rgba_unmultiplied(244, 246, 254, alpha);
+            let fill = Color32::from_rgb(236, 239, 250);
             let border = if hovering_files {
-                Stroke::new(2.0, Color32::from_rgb(104, 84, 235))
+                Stroke::new(2.2, Color32::from_rgb(104, 84, 235))
             } else {
-                Stroke::new(1.1, Color32::from_rgba_unmultiplied(120, 128, 175, 92))
+                Stroke::new(1.2, Color32::from_rgb(190, 196, 222))
             };
             (fill, border)
         }
@@ -275,9 +281,14 @@ impl DeskFoldersApp {
             Color32::from_rgb(28, 30, 48)
         };
         let text_muted = if dark {
-            Color32::from_rgba_unmultiplied(210, 214, 235, 200)
+            Color32::from_rgb(176, 182, 214)
         } else {
-            Color32::from_rgba_unmultiplied(70, 74, 102, 210)
+            Color32::from_rgb(86, 92, 122)
+        };
+        let slot_bg = if dark {
+            Color32::from_rgb(48, 52, 92)
+        } else {
+            Color32::from_rgb(212, 218, 238)
         };
         let corner_r = self.config.corner_radius.clamp(8, 36);
 
@@ -287,8 +298,8 @@ impl DeskFoldersApp {
         let mut toggle_expand: Option<Uuid> = None;
         let mut launch_error = None;
         let mut widget_ids = Vec::with_capacity(self.config.folders.len());
-
         let pending_resizes = std::mem::take(&mut self.pending_resize_ids);
+
         for folder in &self.config.folders {
             let force_resize = pending_resizes.contains(&folder.id);
             let widget_id = folder.id.to_string();
@@ -298,7 +309,11 @@ impl DeskFoldersApp {
             } else {
                 [COMPACT_WIDTH, COMPACT_HEIGHT]
             };
-            let min_size = if folder.expanded { [260.0, 140.0] } else { [COMPACT_WIDTH, COMPACT_HEIGHT] };
+            let min_size = if folder.expanded {
+                [260.0, 140.0]
+            } else {
+                [COMPACT_WIDTH, COMPACT_HEIGHT]
+            };
 
             let builder = egui::ViewportBuilder::default()
                 .with_title(format!("DeskFoldersWidget-{widget_id}"))
@@ -306,11 +321,8 @@ impl DeskFoldersApp {
                 .with_inner_size(target_size)
                 .with_min_inner_size(min_size)
                 .with_resizable(folder.expanded)
-                .with_transparent(true)
                 .with_decorations(false)
                 .with_taskbar(false);
-
-            let (card_fill, card_stroke) = self.card_colors(dark, false);
 
             let (rect, dropped, removed_shortcut, toggled) =
                 ctx.show_viewport_immediate(viewport_id, builder, |widget_ctx, _class| {
@@ -331,82 +343,64 @@ impl DeskFoldersApp {
                             )
                         });
 
-                    let (fill, stroke) = if hovering_files {
-                        (
-                            card_fill,
-                            Stroke::new(2.0, Color32::from_rgb(155, 135, 255)),
-                        )
-                    } else {
-                        (card_fill, card_stroke)
-                    };
-
+                    let (fill, stroke) = Self::card_colors(dark, hovering_files);
                     let mut removed = None;
                     let mut should_toggle = false;
 
                     egui::CentralPanel::default()
-                        .frame(Frame::NONE.fill(Color32::TRANSPARENT))
+                        .frame(Frame::NONE.fill(fill))
                         .show(widget_ctx, |ui| {
+                            let full_rect = ui.available_rect_before_wrap();
+                            let cr = CornerRadius::same(corner_r);
+                            // Draw crisp inner border matching the OS-level SetWindowRgn rounded corner.
+                            ui.painter().rect_stroke(full_rect, cr, stroke, StrokeKind::Inside);
+
                             if !folder.expanded {
-                                // Compact Android-style rounded square with 2x2 icons and title underneath.
-                                let avail = ui.available_rect_before_wrap();
-                                let card_side = 114.0_f32.min(avail.width() - 8.0);
-                                let card_rect = Rect::from_min_size(
-                                    Pos2::new(avail.center().x - card_side * 0.5, avail.min.y + 4.0),
-                                    Vec2::splat(card_side),
+                                // Compact Android-style rounded square with 2x2 icons and title inside bottom.
+                                let pad_x = 14.0;
+                                let pad_top = 14.0;
+                                let label_area_h = 30.0;
+                                let grid_side = (full_rect.width() - pad_x * 2.0)
+                                    .min(full_rect.height() - pad_top - label_area_h)
+                                    .max(60.0);
+                                let grid_origin = Pos2::new(
+                                    full_rect.center().x - grid_side * 0.5,
+                                    full_rect.min.y + pad_top,
                                 );
-                                let cr = CornerRadius::same(corner_r);
+                                let gap = 8.0;
+                                let tile_side = (grid_side - gap) * 0.5;
                                 let painter = ui.painter();
 
-                                // Subtle outer shadow for depth.
-                                let shadow_rect = card_rect.translate(Vec2::new(0.0, 4.0));
-                                painter.rect_filled(
-                                    shadow_rect,
-                                    cr,
-                                    Color32::from_rgba_unmultiplied(8, 10, 26, 70),
-                                );
-                                painter.rect_filled(card_rect, cr, fill);
-                                painter.rect_stroke(card_rect, cr, stroke, StrokeKind::Inside);
-
-                                // 2x2 mini icon grid inside the compact folder.
-                                let inner_pad = 14.0;
-                                let gap = 8.0;
-                                let tile_side = (card_side - inner_pad * 2.0 - gap) * 0.5;
                                 for idx in 0..4 {
                                     let col = (idx % 2) as f32;
                                     let row = (idx / 2) as f32;
                                     let tile_rect = Rect::from_min_size(
                                         Pos2::new(
-                                            card_rect.min.x + inner_pad + col * (tile_side + gap),
-                                            card_rect.min.y + inner_pad + row * (tile_side + gap),
+                                            grid_origin.x + col * (tile_side + gap),
+                                            grid_origin.y + row * (tile_side + gap),
                                         ),
                                         Vec2::splat(tile_side),
                                     );
                                     if let Some(shortcut) = folder.shortcuts.get(idx) {
-                                        Self::paint_app_tile(painter, tile_rect, shortcut, 10, false);
+                                        Self::paint_app_tile(painter, tile_rect, shortcut, 11, false);
                                     } else {
                                         painter.rect_filled(
                                             tile_rect,
-                                            CornerRadius::same(10),
-                                            Color32::from_rgba_unmultiplied(255, 255, 255, if dark { 14 } else { 36 }),
+                                            CornerRadius::same(11),
+                                            slot_bg,
                                         );
                                     }
                                 }
 
-                                // Label centered below the rounded folder square.
-                                let label_pos = Pos2::new(card_rect.center().x, card_rect.max.y + 18.0);
+                                let label_pos = Pos2::new(
+                                    full_rect.center().x,
+                                    full_rect.max.y - 16.0,
+                                );
                                 let title_text = if hovering_files {
                                     "Отпустите…".to_owned()
                                 } else {
                                     Self::short_label(&folder.name, 14)
                                 };
-                                // Subtle readable pill shadow behind text.
-                                painter.text(
-                                    label_pos + Vec2::new(0.0, 1.0),
-                                    Align2::CENTER_CENTER,
-                                    &title_text,
-                                    FontId::proportional(13.5),
-                                    Color32::from_rgba_unmultiplied(0, 0, 0, if dark { 150 } else { 40 }),
-                                );
                                 painter.text(
                                     label_pos,
                                     Align2::CENTER_CENTER,
@@ -416,7 +410,7 @@ impl DeskFoldersApp {
                                 );
 
                                 let resp = ui.interact(
-                                    card_rect,
+                                    full_rect,
                                     ui.id().with(("compact_card", folder.id)),
                                     Sense::click_and_drag(),
                                 );
@@ -426,135 +420,155 @@ impl DeskFoldersApp {
                                     should_toggle = true;
                                 }
                             } else {
-                                // Expanded Android-style glassmorphic folder panel.
-                                let full_rect = ui.available_rect_before_wrap().shrink(2.0);
-                                let cr = CornerRadius::same(corner_r);
-                                {
-                                    let painter = ui.painter();
-                                    painter.rect_filled(full_rect, cr, fill);
-                                    painter.rect_stroke(full_rect, cr, stroke, StrokeKind::Inside);
-                                }
+                                // Expanded Android-style folder panel with FIXED 34px header height.
+                                let content_rect = full_rect.shrink2(Vec2::new(20.0, 14.0));
+                                let mut child_ui =
+                                    ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
 
-                                let content_rect = full_rect.shrink2(Vec2::new(20.0, 16.0));
-                                let mut child_ui = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
-
-                                // Header: title on left (drag handle), painted close X on right.
-                                let header_resp = child_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    let (close_rect, close_resp) =
-                                        ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
-                                    let close_color = if close_resp.hovered() {
-                                        text_primary
-                                    } else {
-                                        text_muted
-                                    };
-                                    if close_resp.hovered() {
-                                        ui.painter().circle_filled(
-                                            close_rect.center(),
-                                            13.0,
-                                            Color32::from_rgba_unmultiplied(255, 255, 255, 28),
-                                        );
-                                    }
-                                    Self::paint_close_icon(ui.painter(), close_rect, close_color);
-                                    if close_resp.clicked() {
-                                        should_toggle = true;
-                                    }
-                                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(&folder.name)
-                                                    .strong()
-                                                    .size(20.0)
-                                                    .color(text_primary),
-                                            )
-                                            .selectable(false)
-                                            .truncate(),
-                                        );
-                                    });
-                                });
-                                let drag_area = child_ui.interact(
-                                    Rect::from_min_max(
-                                        header_resp.response.rect.min,
-                                        Pos2::new(
-                                            header_resp.response.rect.max.x - 32.0,
-                                            header_resp.response.rect.max.y,
-                                        ),
-                                    ),
-                                    child_ui.id().with(("exp_drag", folder.id)),
-                                    Sense::drag(),
-                                );
-                                if drag_area.drag_started() {
-                                    widget_ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                                }
-
-                                child_ui.add_space(12.0);
-
-                                if folder.shortcuts.is_empty() || hovering_files {
-                                    let msg = if hovering_files {
-                                        "Отпустите, чтобы добавить ярлык"
-                                    } else {
-                                        "Перетащите сюда ярлыки .lnk, .exe или папки"
-                                    };
-                                    child_ui.label(
-                                        RichText::new(msg).small().color(text_muted),
-                                    );
-                                    child_ui.add_space(6.0);
-                                }
-
-                                egui::ScrollArea::vertical()
-                                    .id_salt(("exp_scroll", folder.id))
-                                    .show(&mut child_ui, |ui| {
-                                        let tile_size = 58.0_f32;
-                                        let cell_w = 88.0_f32;
-                                        let avail_w = ui.available_width().max(cell_w);
-                                        let cols = ((avail_w / cell_w).floor() as usize).max(1);
-
-                                        for row in folder.shortcuts.chunks(cols) {
-                                            ui.horizontal(|ui| {
-                                                ui.spacing_mut().item_spacing.x = 8.0;
-                                                for shortcut in row {
-                                                    let (cell_rect, cell_resp) = ui.allocate_exact_size(
-                                                        Vec2::new(cell_w, tile_size + 28.0),
-                                                        Sense::click(),
-                                                    );
-                                                    let icon_rect = Rect::from_center_size(
-                                                        Pos2::new(cell_rect.center().x, cell_rect.min.y + tile_size * 0.5),
-                                                        Vec2::splat(tile_size),
-                                                    );
-                                                    Self::paint_app_tile(
-                                                        ui.painter(),
-                                                        icon_rect,
-                                                        shortcut,
-                                                        15,
-                                                        cell_resp.hovered(),
-                                                    );
-                                                    ui.painter().text(
-                                                        Pos2::new(cell_rect.center().x, icon_rect.max.y + 13.0),
-                                                        Align2::CENTER_CENTER,
-                                                        Self::short_label(&shortcut.name, 12),
-                                                        FontId::proportional(12.0),
-                                                        text_primary,
-                                                    );
-                                                    let cell_resp = cell_resp
-                                                        .on_hover_text(format!(
-                                                            "{}\n(ПКМ — убрать)",
-                                                            shortcut.path.display()
-                                                        ));
-                                                    if cell_resp.clicked() {
-                                                        if let Err(error) = Self::launch(&shortcut.path) {
-                                                            launch_error = Some(error);
-                                                        }
-                                                    }
-                                                    cell_resp.context_menu(|ui| {
-                                                        if ui.button("Убрать из папки").clicked() {
-                                                            removed = Some(shortcut.path.clone());
-                                                            ui.close_menu();
-                                                        }
-                                                    });
-                                                }
+                                child_ui.vertical(|ui| {
+                                    // Fixed-height header so it NEVER swallows the icon grid below!
+                                    let header_w = ui.available_width();
+                                    let header_resp = ui.allocate_ui_with_layout(
+                                        Vec2::new(header_w, 34.0),
+                                        Layout::right_to_left(Align::Center),
+                                        |ui| {
+                                            let (close_rect, close_resp) =
+                                                ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+                                            let close_color = if close_resp.hovered() {
+                                                text_primary
+                                            } else {
+                                                text_muted
+                                            };
+                                            if close_resp.hovered() {
+                                                let hover_bg = if dark {
+                                                    Color32::from_rgba_unmultiplied(255, 255, 255, 32)
+                                                } else {
+                                                    Color32::from_rgba_unmultiplied(0, 0, 0, 22)
+                                                };
+                                                ui.painter().circle_filled(
+                                                    close_rect.center(),
+                                                    13.0,
+                                                    hover_bg,
+                                                );
+                                            }
+                                            Self::paint_close_icon(
+                                                ui.painter(),
+                                                close_rect,
+                                                close_color,
+                                            );
+                                            if close_resp.clicked() {
+                                                should_toggle = true;
+                                            }
+                                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&folder.name)
+                                                            .strong()
+                                                            .size(19.0)
+                                                            .color(text_primary),
+                                                    )
+                                                    .selectable(false)
+                                                    .truncate(),
+                                                );
                                             });
-                                            ui.add_space(6.0);
-                                        }
-                                    });
+                                        },
+                                    );
+                                    let drag_area = ui.interact(
+                                        Rect::from_min_max(
+                                            header_resp.response.rect.min,
+                                            Pos2::new(
+                                                (header_resp.response.rect.max.x - 32.0)
+                                                    .max(header_resp.response.rect.min.x),
+                                                header_resp.response.rect.max.y,
+                                            ),
+                                        ),
+                                        ui.id().with(("exp_drag", folder.id)),
+                                        Sense::drag(),
+                                    );
+                                    if drag_area.drag_started() {
+                                        widget_ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                                    }
+
+                                    ui.add_space(10.0);
+
+                                    if folder.shortcuts.is_empty() || hovering_files {
+                                        let msg = if hovering_files {
+                                            "Отпустите, чтобы добавить ярлык"
+                                        } else {
+                                            "Перетащите сюда ярлыки .lnk, .exe или папки"
+                                        };
+                                        ui.label(RichText::new(msg).small().color(text_muted));
+                                        ui.add_space(6.0);
+                                    }
+
+                                    egui::ScrollArea::vertical()
+                                        .id_salt(("exp_scroll", folder.id))
+                                        .show(ui, |ui| {
+                                            let tile_size = 58.0_f32;
+                                            let cell_w = 88.0_f32;
+                                            let avail_w = ui.available_width().max(cell_w);
+                                            let cols = ((avail_w / cell_w).floor() as usize).max(1);
+
+                                            for row in folder.shortcuts.chunks(cols) {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                                    for shortcut in row {
+                                                        let (cell_rect, cell_resp) =
+                                                            ui.allocate_exact_size(
+                                                                Vec2::new(cell_w, tile_size + 28.0),
+                                                                Sense::click(),
+                                                            );
+                                                        let icon_rect = Rect::from_center_size(
+                                                            Pos2::new(
+                                                                cell_rect.center().x,
+                                                                cell_rect.min.y + tile_size * 0.5,
+                                                            ),
+                                                            Vec2::splat(tile_size),
+                                                        );
+                                                        Self::paint_app_tile(
+                                                            ui.painter(),
+                                                            icon_rect,
+                                                            shortcut,
+                                                            15,
+                                                            cell_resp.hovered(),
+                                                        );
+                                                        ui.painter().text(
+                                                            Pos2::new(
+                                                                cell_rect.center().x,
+                                                                icon_rect.max.y + 13.0,
+                                                            ),
+                                                            Align2::CENTER_CENTER,
+                                                            Self::short_label(&shortcut.name, 12),
+                                                            FontId::proportional(12.0),
+                                                            text_primary,
+                                                        );
+                                                        let cell_resp = cell_resp.on_hover_text(
+                                                            format!(
+                                                                "{}\n(ПКМ — убрать)",
+                                                                shortcut.path.display()
+                                                            ),
+                                                        );
+                                                        if cell_resp.clicked() {
+                                                            if let Err(error) =
+                                                                Self::launch(&shortcut.path)
+                                                            {
+                                                                launch_error = Some(error);
+                                                            }
+                                                        }
+                                                        cell_resp.context_menu(|ui| {
+                                                            if ui.button("Убрать из папки").clicked()
+                                                            {
+                                                                removed =
+                                                                    Some(shortcut.path.clone());
+                                                                ui.close_menu();
+                                                            }
+                                                        });
+                                                    }
+                                                });
+                                                ui.add_space(6.0);
+                                            }
+                                        });
+                                });
                             }
                         });
 
@@ -611,11 +625,13 @@ impl DeskFoldersApp {
                 &widget_ids,
                 self.config.keep_behind_windows,
                 self.bring_widgets_front,
+                self.config.widget_opacity.clamp(110, 250),
+                corner_r,
             );
             if self.bring_widgets_front && all_handled {
                 self.bring_widgets_front = false;
             } else if self.bring_widgets_front {
-                ctx.request_repaint_after(Duration::from_millis(260));
+                ctx.request_repaint_after(Duration::from_millis(220));
             }
         }
         #[cfg(not(target_os = "windows"))]
@@ -686,10 +702,6 @@ impl DeskFoldersApp {
 }
 
 impl eframe::App for DeskFoldersApp {
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        egui::Rgba::TRANSPARENT.to_array()
-    }
-
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let dark = self.sync_theme(ctx);
 
@@ -751,7 +763,7 @@ impl eframe::App for DeskFoldersApp {
                     let _ = self.persist();
                 }
                 ui.add_space(10.0);
-                ui.label("Прозрачность");
+                ui.label("Непрозрачность");
                 let mut opacity = self.config.widget_opacity;
                 ui.add(egui::Slider::new(&mut opacity, 110..=250));
                 if opacity != self.config.widget_opacity {
@@ -810,7 +822,7 @@ impl eframe::App for DeskFoldersApp {
             let mut cancel_rename = false;
             let mut start_rename: Option<(Uuid, String)> = None;
 
-        for folder in &self.config.folders {
+            for folder in &self.config.folders {
                 ui.horizontal(|ui| {
                     if self.editing_folder_id == Some(folder.id) {
                         let resp = ui.text_edit_singleline(&mut self.editing_folder_name);
