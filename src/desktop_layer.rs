@@ -18,10 +18,12 @@ const WS_CHILD: isize = 0x4000_0000;
 const WS_POPUP: isize = 0x8000_0000u32 as isize;
 const WS_VISIBLE: isize = 0x1000_0000;
 const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
+const SWP_NOSIZE: u32 = 0x0001;
+const SWP_NOZORDER: u32 = 0x0004;
 const SWP_NOACTIVATE: u32 = 0x0010;
 const SWP_FRAMECHANGED: u32 = 0x0020;
 const WM_SPAWN_WORKERW: u32 = 0x052C;
-const ATTACH_INTERVAL: Duration = Duration::from_secs(5);
+const ATTACH_RETRY_INTERVAL: Duration = Duration::from_millis(300);
 
 #[link(name = "user32")]
 extern "system" {
@@ -75,7 +77,7 @@ unsafe fn desktop_workerw() -> Hwnd {
 }
 
 struct WidgetTarget { x: i32, y: i32 }
-struct ScanRequest { parent: Hwnd, targets: HashMap<String, WidgetTarget> }
+struct ScanRequest { parent: Hwnd, targets: HashMap<String, WidgetTarget>, attached: HashMap<String, usize> }
 
 unsafe extern "system" fn attach_matching(hwnd: Hwnd, data: Lparam) -> Bool {
     let request = &mut *(data as *mut ScanRequest);
@@ -99,43 +101,76 @@ unsafe extern "system" fn attach_matching(hwnd: Hwnd, data: Lparam) -> Bool {
     let dpi = GetDpiForWindow(hwnd).max(96) as i32;
     let x = (target.x as i64 * dpi as i64 / 96) as i32;
     let y = (target.y as i64 * dpi as i64 / 96) as i32;
-    let _ = SetWindowPos(hwnd, std::ptr::null_mut(), x, y, 0, 0, SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    let _ = SetWindowPos(hwnd, std::ptr::null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    request.attached.insert(title.clone(), hwnd as usize);
     request.targets.remove(&title);
     if request.targets.is_empty() { 0 } else { 1 }
 }
 
-struct AttachState { last_scan: Option<Instant>, worker: usize }
+struct AttachState { last_scan: Option<Instant>, worker: usize, attached: HashMap<String, usize> }
 static ATTACH_STATE: OnceLock<Mutex<AttachState>> = OnceLock::new();
 
-// One batched shell/window scan for every widget, not one expensive scan per folder.
+// Attach only missing or recreated widget windows. Existing HWNDs are checked cheaply,
+// so adding one folder does not wait for a global five-second scan interval.
 pub fn attach_windows(widgets: &[(String, f32, f32)]) {
     if widgets.is_empty() { return; }
     let now = Instant::now();
-    let state = ATTACH_STATE.get_or_init(|| Mutex::new(AttachState { last_scan: None, worker: 0 }));
-    let mut state = match state.lock() { Ok(guard) => guard, Err(poisoned) => poisoned.into_inner() };
-    let worker_is_valid = state.worker != 0 && unsafe { IsWindow(state.worker as Hwnd) != 0 };
-    if worker_is_valid && state.last_scan.is_some_and(|last| now.duration_since(last) < ATTACH_INTERVAL) {
-        return;
-    }
+    let state = ATTACH_STATE.get_or_init(|| Mutex::new(AttachState {
+        last_scan: None,
+        worker: 0,
+        attached: HashMap::new(),
+    }));
+    let mut state = match state.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
 
-    let worker = unsafe { desktop_workerw() };
-    if worker.is_null() {
+    let cached_worker = state.worker as Hwnd;
+    let worker_is_valid = !cached_worker.is_null() && unsafe { IsWindow(cached_worker) != 0 };
+    if !worker_is_valid {
         state.worker = 0;
-        state.last_scan = Some(now);
-        return;
+        state.attached.clear();
     }
 
     let mut targets = HashMap::with_capacity(widgets.len());
     for (id, x, y) in widgets {
-        targets.insert(format!("DeskFoldersWidget-{id}"), WidgetTarget {
-            x: x.round() as i32,
-            y: y.round() as i32,
-        });
+        let title = format!("DeskFoldersWidget-{id}");
+        let attached = state.attached.get(&title).copied().unwrap_or(0) as Hwnd;
+        let is_attached = worker_is_valid
+            && !attached.is_null()
+            && unsafe { IsWindow(attached) != 0 && GetParent(attached) == cached_worker };
+        if !is_attached {
+            targets.insert(title, WidgetTarget {
+                x: x.round() as i32,
+                y: y.round() as i32,
+            });
+        }
     }
-    let mut request = ScanRequest { parent: worker, targets };
+
+    if targets.is_empty() { return; }
+    if state.last_scan.is_some_and(|last| now.duration_since(last) < ATTACH_RETRY_INTERVAL) {
+        return;
+    }
+
+    let worker = if worker_is_valid {
+        cached_worker
+    } else {
+        unsafe { desktop_workerw() }
+    };
+    if worker.is_null() {
+        state.last_scan = Some(now);
+        return;
+    }
+
+    let mut request = ScanRequest {
+        parent: worker,
+        targets,
+        attached: HashMap::new(),
+    };
     unsafe { let _ = EnumWindows(Some(attach_matching), &mut request as *mut ScanRequest as Lparam); }
     state.worker = worker as usize;
     state.last_scan = Some(now);
+    state.attached.extend(request.attached);
 }
 
 pub fn launch_path(path: &std::path::Path) -> Result<(), String> {
