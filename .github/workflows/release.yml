@@ -2,8 +2,8 @@ name: Build and release DeskFolders
 
 on:
   push:
-    tags:
-      - "v*"
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -27,5 +27,6 @@ jobs:
           Compress-Archive -Path dist/DeskFolders.exe -DestinationPath DeskFolders-Windows-x64.zip
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: v0.${{ github.run_number }}
           generate_release_notes: true
           files: DeskFolders-Windows-x64.zip
