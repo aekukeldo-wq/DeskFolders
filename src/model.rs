@@ -48,6 +48,8 @@ pub struct Folder {
     pub width: f32,
     #[serde(default = "default_folder_height")]
     pub height: f32,
+    #[serde(default)]
+    pub expanded: bool,
     pub columns: u8,
     #[serde(default)]
     pub items: Vec<String>,
@@ -55,17 +57,31 @@ pub struct Folder {
     pub shortcuts: Vec<Shortcut>,
 }
 
-pub const DEFAULT_FOLDER_WIDTH: f32 = 220.0;
-pub const DEFAULT_FOLDER_HEIGHT: f32 = 150.0;
+pub const COMPACT_WIDTH: f32 = 136.0;
+pub const COMPACT_HEIGHT: f32 = 166.0;
+pub const DEFAULT_EXPANDED_WIDTH: f32 = 430.0;
+pub const DEFAULT_EXPANDED_HEIGHT: f32 = 196.0;
+pub const DEFAULT_FOLDER_WIDTH: f32 = DEFAULT_EXPANDED_WIDTH;
+pub const DEFAULT_FOLDER_HEIGHT: f32 = DEFAULT_EXPANDED_HEIGHT;
 pub const MIN_GRID_STEP: f32 = 8.0;
 pub const MAX_GRID_STEP: f32 = 64.0;
+pub const DEFAULT_WIDGET_OPACITY: u8 = 208;
+pub const DEFAULT_CORNER_RADIUS: u8 = 24;
 
 fn default_folder_width() -> f32 {
-    DEFAULT_FOLDER_WIDTH
+    DEFAULT_EXPANDED_WIDTH
 }
 
 fn default_folder_height() -> f32 {
-    DEFAULT_FOLDER_HEIGHT
+    DEFAULT_EXPANDED_HEIGHT
+}
+
+fn default_widget_opacity() -> u8 {
+    DEFAULT_WIDGET_OPACITY
+}
+
+fn default_corner_radius() -> u8 {
+    DEFAULT_CORNER_RADIUS
 }
 
 impl Folder {
@@ -77,7 +93,8 @@ impl Folder {
             y,
             width: default_folder_width(),
             height: default_folder_height(),
-            columns: 2,
+            expanded: false,
+            columns: 4,
             items: Vec::new(),
             shortcuts: Vec::new(),
         }
@@ -101,19 +118,25 @@ pub struct AppConfig {
     pub grid_step: f32,
     #[serde(default)]
     pub keep_behind_windows: bool,
+    #[serde(default = "default_widget_opacity")]
+    pub widget_opacity: u8,
+    #[serde(default = "default_corner_radius")]
+    pub corner_radius: u8,
     pub folders: Vec<Folder>,
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            theme: ThemeMode::System,
+            theme: ThemeMode::Dark,
             grid_step: 16.0,
             keep_behind_windows: false,
+            widget_opacity: DEFAULT_WIDGET_OPACITY,
+            corner_radius: DEFAULT_CORNER_RADIUS,
             folders: vec![
                 Folder::new("Игры", 48.0, 48.0),
-                Folder::new("Творчество", 288.0, 48.0),
-                Folder::new("Инструменты", 528.0, 48.0),
+                Folder::new("Монтаж", 216.0, 48.0),
+                Folder::new("Общение", 384.0, 48.0),
             ],
         }
     }
@@ -126,6 +149,8 @@ fn config_path() -> Option<PathBuf> {
 
 fn normalize_config(mut config: AppConfig) -> AppConfig {
     config.grid_step = config.grid_step.clamp(MIN_GRID_STEP, MAX_GRID_STEP);
+    config.widget_opacity = config.widget_opacity.clamp(110, 250);
+    config.corner_radius = config.corner_radius.clamp(8, 36);
     for folder in &mut config.folders {
         if !folder.x.is_finite() || folder.x < -10_000.0 || folder.x > 100_000.0 {
             folder.x = 48.0;
@@ -133,11 +158,11 @@ fn normalize_config(mut config: AppConfig) -> AppConfig {
         if !folder.y.is_finite() || folder.y < -10_000.0 || folder.y > 100_000.0 {
             folder.y = 48.0;
         }
-        if !folder.width.is_finite() || folder.width < 160.0 {
-            folder.width = DEFAULT_FOLDER_WIDTH;
+        if !folder.width.is_finite() || folder.width < 260.0 {
+            folder.width = DEFAULT_EXPANDED_WIDTH;
         }
-        if !folder.height.is_finite() || folder.height < 100.0 {
-            folder.height = DEFAULT_FOLDER_HEIGHT;
+        if !folder.height.is_finite() || folder.height < 140.0 {
+            folder.height = DEFAULT_EXPANDED_HEIGHT;
         }
     }
     config
@@ -216,6 +241,7 @@ mod tests {
         let folder: Folder = serde_json::from_str(&json).expect("legacy folder should load");
         assert_eq!(folder.width, DEFAULT_FOLDER_WIDTH);
         assert_eq!(folder.height, DEFAULT_FOLDER_HEIGHT);
+        assert!(!folder.expanded);
         assert!(folder.shortcuts.is_empty());
     }
 
@@ -239,7 +265,7 @@ mod tests {
             let left = &pair[0];
             let right = &pair[1];
             assert!(
-                left.x + left.width <= right.x,
+                left.x + COMPACT_WIDTH <= right.x,
                 "folders '{}' and '{}' overlap",
                 left.name,
                 right.name
