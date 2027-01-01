@@ -57,7 +57,6 @@ impl DeskFoldersApp {
 
     fn desktop_widgets(&mut self, ctx: &egui::Context) {
         let mut geometry_updates = Vec::with_capacity(self.config.folders.len());
-        let mut closed_ids = Vec::new();
         let mut dropped_by_folder: Vec<(uuid::Uuid, Vec<PathBuf>)> = Vec::new();
         let mut launch_error = None;
         let mut attach_targets = Vec::with_capacity(self.config.folders.len());
@@ -75,7 +74,7 @@ impl DeskFoldersApp {
                 .with_transparent(true)
                 .with_decorations(false);
 
-            let (rect, close_requested, dropped) = ctx.show_viewport_immediate(viewport_id, builder, |widget_ctx, _class| {
+            let (rect, _close_requested, dropped) = ctx.show_viewport_immediate(viewport_id, builder, |widget_ctx, _class| {
                 let (outer_rect, inner_rect, close_requested, dropped) = widget_ctx.input(|input| {
                     let viewport = input.viewport();
                     let dropped = input.raw.dropped_files.iter().filter_map(|file| file.path.clone()).collect::<Vec<_>>();
@@ -111,7 +110,6 @@ impl DeskFoldersApp {
             }
             if !dropped.is_empty() { dropped_by_folder.push((folder.id, dropped)); }
             attach_targets.push((widget_id, folder.x, folder.y));
-            if close_requested { closed_ids.push(folder.id); }
         }
 
         #[cfg(target_os = "windows")]
@@ -139,10 +137,9 @@ impl DeskFoldersApp {
                 }
             }
         }
-        if !closed_ids.is_empty() {
-            self.config.folders.retain(|f| !closed_ids.contains(&f.id));
-            self.geometry_dirty = !self.persist();
-        } else if changed { self.geometry_dirty = true; }
+        // A transient native viewport close/recreate must not delete the persistent folder.
+        // Folder deletion is performed explicitly from the manager UI.
+        if changed { self.geometry_dirty = true; }
 
         if self.geometry_dirty && self.last_geometry_save.elapsed() >= Duration::from_millis(700) {
             if self.persist() { self.geometry_dirty = false; }
