@@ -645,10 +645,6 @@ impl DeskFoldersApp {
             }
         }
         #[cfg(target_os = "windows")]
-        if widget_esc_pressed && self.active_drag.is_some() {
-            drag_finished = true;
-        }
-        #[cfg(target_os = "windows")]
         if drag_finished {
             self.active_drag = None;
             self.geometry_dirty = true;
@@ -914,7 +910,13 @@ impl DeskFoldersApp {
             widget_ids.push(widget_id);
         }
 
-        if self.active_drag.is_none() {
+        #[cfg(target_os = "windows")]
+        if widget_esc_pressed && self.active_drag.is_some() {
+            self.active_drag = None;
+            self.geometry_dirty = true;
+        }
+
+        if !widget_esc_pressed && self.active_drag.is_none() {
             if let Some(id) = start_drag_for {
                 #[cfg(target_os = "windows")]
                 {
@@ -1725,6 +1727,9 @@ impl eframe::App for DeskFoldersApp {
                     }
                     if self.active_drag.is_some_and(|d| d.folder_id == id) {
                         self.active_drag = None;
+                    }
+                    if self.confirm_delete_id == Some(id) {
+                        self.confirm_delete_id = None;
                     }
                     let _ = self.persist();
                 }
