@@ -866,7 +866,7 @@ unsafe extern "system" fn configure_matching(hwnd: Hwnd, data: Lparam) -> Bool {
         let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired);
     }
 
-    let prev = request.prev_shapes.get(&title).copied();
+    let prev = if request.appearance_changed { None } else { request.prev_shapes.get(&title).copied() };
     let shape = if wants_layered {
         apply_round_region_and_alpha(hwnd, request.alpha, request.corner_radius, prev)
     } else {
@@ -899,7 +899,7 @@ unsafe extern "system" fn configure_matching(hwnd: Hwnd, data: Lparam) -> Bool {
     }
     request.new_shapes.insert(title.clone(), shape);
 
-    let frame_flag = if style_changed { SWP_FRAMECHANGED } else { 0 };
+    let frame_flag = if style_changed || request.appearance_changed { SWP_FRAMECHANGED } else { 0 };
     if request.bring_to_front {
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         let _ = SetWindowPos(
@@ -921,7 +921,7 @@ unsafe extern "system" fn configure_matching(hwnd: Hwnd, data: Lparam) -> Bool {
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | frame_flag,
         );
-    } else if style_changed {
+    } else if style_changed || request.appearance_changed {
         let _ = SetWindowPos(
             hwnd,
             std::ptr::null_mut(),

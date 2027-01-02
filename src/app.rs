@@ -42,6 +42,8 @@ pub struct DeskFoldersApp {
     bring_widgets_front: bool,
     pending_resize_ids: Vec<Uuid>,
     /// Cached real Windows icons (up to 256x256, no shortcut overlay arrow).
+    /// Exact frosted white glass app avatar texture (128x128, no procedural redraw).
+    app_logo_tex: TextureHandle,
     icon_cache: HashMap<PathBuf, Option<TextureHandle>>,
     /// Active manual drag so widgets move strictly along the grid in real time.
     active_drag: Option<ActiveDrag>,
@@ -62,6 +64,13 @@ impl DeskFoldersApp {
         };
         let dark = Self::resolve_dark_mode(config.theme);
         Self::set_visuals(&cc.egui_ctx, dark);
+        let logo_rgba = include_bytes!("../assets/app_icon_128.rgba");
+        let logo_img = egui::ColorImage::from_rgba_unmultiplied([128, 128], logo_rgba);
+        let app_logo_tex = cc.egui_ctx.load_texture(
+            "deskfolders_exact_logo",
+            logo_img,
+            egui::TextureOptions::LINEAR,
+        );
         Self {
             config,
             new_folder_name: String::new(),
@@ -73,6 +82,7 @@ impl DeskFoldersApp {
             applied_dark_mode: dark,
             bring_widgets_front: false,
             pending_resize_ids: Vec::new(),
+            app_logo_tex,
             icon_cache: HashMap::new(),
             active_drag: None,
             status,
@@ -81,84 +91,33 @@ impl DeskFoldersApp {
         }
     }
 
-    /// Loads crisp Windows Segoe UI + Bold fonts so Cyrillic strokes are even and native.
+    /// Embeds crisp geometric Inter Regular + SemiBold fonts (identical even Cyrillic strokes everywhere).
     fn install_native_fonts(ctx: &egui::Context) {
         let mut fonts = FontDefinitions::default();
-        let windir = std::env::var_os("WINDIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-        let fonts_dir = windir.join("Fonts");
-        let regular_candidates = [
-            fonts_dir.join("segoeui.ttf"),
-            fonts_dir.join("arial.ttf"),
-        ];
-        let bold_candidates = [
-            fonts_dir.join("segoeuib.ttf"),
-            fonts_dir.join("arialbd.ttf"),
-        ];
+        let regular_bytes = include_bytes!("../assets/Inter-Regular.otf").to_vec();
+        let bold_bytes = include_bytes!("../assets/Inter-SemiBold.otf").to_vec();
 
-        let mut loaded_regular = false;
-        for path in regular_candidates {
-            if let Ok(bytes) = std::fs::read(path) {
-                fonts.font_data.insert(
-                    "native_regular".to_owned(),
-                    Arc::new(FontData::from_owned(bytes)),
-                );
-                fonts
-                    .families
-                    .entry(FontFamily::Proportional)
-                    .or_default()
-                    .insert(0, "native_regular".to_owned());
-                loaded_regular = true;
-                break;
-            }
-        }
+        fonts.font_data.insert(
+            "inter_regular".to_owned(),
+            Arc::new(FontData::from_owned(regular_bytes)),
+        );
+        fonts.font_data.insert(
+            "inter_semibold".to_owned(),
+            Arc::new(FontData::from_owned(bold_bytes)),
+        );
 
-        let mut loaded_bold = false;
-        for path in bold_candidates {
-            if let Ok(bytes) = std::fs::read(path) {
-                fonts
-                    .font_data
-                    .insert("native_bold".to_owned(), Arc::new(FontData::from_owned(bytes)));
-                let fam = fonts
-                    .families
-                    .entry(FontFamily::Name("bold".into()))
-                    .or_default();
-                fam.insert(0, "native_bold".to_owned());
-                if loaded_regular {
-                    fam.push("native_regular".to_owned());
-                }
-                loaded_bold = true;
-                break;
-            }
-        }
-
-        let prop_fallback = fonts
+        fonts
             .families
-            .get(&FontFamily::Proportional)
-            .cloned()
-            .unwrap_or_default();
-        if !loaded_bold {
-            let bold_fam = fonts
-                .families
-                .entry(FontFamily::Name("bold".into()))
-                .or_default();
-            if loaded_regular {
-                bold_fam.insert(0, "native_regular".to_owned());
-            } else {
-                *bold_fam = prop_fallback;
-            }
-        } else {
-            let bold_fam = fonts
-                .families
-                .entry(FontFamily::Name("bold".into()))
-                .or_default();
-            for name in prop_fallback {
-                if !bold_fam.contains(&name) {
-                    bold_fam.push(name);
-                }
-            }
-        }
+            .entry(FontFamily::Proportional)
+            .or_default()
+            .insert(0, "inter_regular".to_owned());
+
+        let bold_family = fonts
+            .families
+            .entry(FontFamily::Name("bold".into()))
+            .or_default();
+        bold_family.insert(0, "inter_semibold".to_owned());
+        bold_family.push("inter_regular".to_owned());
 
         ctx.set_fonts(fonts);
     }
@@ -701,8 +660,13 @@ impl DeskFoldersApp {
                     let mut removed = None;
                     let mut begin_drag = false;
 
+                    let panel_bg = if liquid_glass {
+                        Color32::TRANSPARENT
+                    } else {
+                        fill
+                    };
                     egui::CentralPanel::default()
-                        .frame(Frame::NONE.fill(Color32::TRANSPARENT))
+                        .frame(Frame::NONE.fill(panel_bg))
                         .show(widget_ctx, |ui| {
                             let full_rect = Self::snap_rect(ui.available_rect_before_wrap());
                             let cr = CornerRadius::same(corner_r);
@@ -1049,27 +1013,29 @@ impl eframe::App for DeskFoldersApp {
         let (canvas_bg, surface_bg, card_bg, border, text_main, text_dim, primary_bg, primary_fg, slot_bg) =
             if dark {
                 (
-                    Color32::from_rgb(13, 13, 15),
-                    Color32::from_rgb(20, 20, 23),
-                    Color32::from_rgb(24, 24, 28),
-                    Color32::from_rgb(44, 44, 50),
-                    Color32::from_rgb(245, 245, 247),
-                    Color32::from_rgb(142, 142, 150),
-                    Color32::from_rgb(245, 245, 247),
-                    Color32::from_rgb(13, 13, 15),
-                    Color32::from_rgb(40, 40, 46),
+                    // Obsidian dark frosted canvas + clean matte dark sidebar
+                    Color32::from_rgb(14, 15, 18),
+                    Color32::from_rgb(21, 21, 25),
+                    Color32::from_rgba_unmultiplied(30, 32, 38, 218),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 34),
+                    Color32::from_rgb(246, 246, 248),
+                    Color32::from_rgb(156, 160, 172),
+                    Color32::from_rgb(246, 246, 248),
+                    Color32::from_rgb(14, 15, 18),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 22),
                 )
             } else {
                 (
-                    Color32::from_rgb(245, 245, 247),
-                    Color32::from_rgb(252, 252, 253),
+                    // Concept #3 airy frosted-glass canvas + Concept #1 pure white monochrome sidebar
+                    Color32::from_rgb(235, 239, 245),
                     Color32::from_rgb(255, 255, 255),
-                    Color32::from_rgb(224, 224, 230),
-                    Color32::from_rgb(18, 18, 22),
-                    Color32::from_rgb(112, 112, 122),
-                    Color32::from_rgb(18, 18, 22),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 212),
+                    Color32::from_rgba_unmultiplied(208, 216, 228, 195),
+                    Color32::from_rgb(18, 19, 24),
+                    Color32::from_rgb(98, 104, 118),
+                    Color32::from_rgb(18, 19, 24),
                     Color32::from_rgb(255, 255, 255),
-                    Color32::from_rgb(232, 232, 238),
+                    Color32::from_rgba_unmultiplied(226, 232, 240, 168),
                 )
             };
 
@@ -1100,8 +1066,13 @@ impl eframe::App for DeskFoldersApp {
                     // Brand header with crisp app logo + real release version
                     ui.horizontal(|ui| {
                         let (logo_rect, _) =
-                            ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
-                        Self::paint_app_logo(ui.painter(), logo_rect, dark);
+                            ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
+                        ui.painter().image(
+                            self.app_logo_tex.id(),
+                            logo_rect,
+                            Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
                         ui.add_space(8.0);
                         ui.label(
                             RichText::new("DeskFolders")
