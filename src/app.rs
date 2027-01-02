@@ -16,6 +16,12 @@ use std::{
 };
 use uuid::Uuid;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ActiveView {
+    Folders,
+    Customization,
+}
+
 #[derive(Clone, Copy)]
 struct ActiveDrag {
     folder_id: Uuid,
@@ -31,6 +37,7 @@ pub struct DeskFoldersApp {
     editing_folder_name: String,
     focus_rename_id: Option<Uuid>,
     confirm_delete_id: Option<Uuid>,
+    active_view: ActiveView,
     applied_dark_mode: bool,
     bring_widgets_front: bool,
     pending_resize_ids: Vec<Uuid>,
@@ -62,6 +69,7 @@ impl DeskFoldersApp {
             editing_folder_name: String::new(),
             focus_rename_id: None,
             confirm_delete_id: None,
+            active_view: ActiveView::Folders,
             applied_dark_mode: dark,
             bring_widgets_front: false,
             pending_resize_ids: Vec::new(),
@@ -408,12 +416,6 @@ impl DeskFoldersApp {
     ) {
         let rect = Self::snap_rect(raw_rect);
         let cr = CornerRadius::same(radius);
-        let top_sheen_cr = CornerRadius {
-            nw: radius,
-            ne: radius,
-            sw: 0,
-            se: 0,
-        };
 
         if let Some(tex_id) = icon_tex {
             if hovered {
@@ -455,33 +457,11 @@ impl DeskFoldersApp {
             }
             let uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
             painter.image(tex_id, rect, uv, Color32::WHITE);
-            if liquid_glass {
-                let sheen = Rect::from_min_max(
-                    rect.min,
-                    Pos2::new(rect.max.x, rect.min.y + rect.height() * 0.40),
-                );
-                painter.rect_filled(
-                    sheen,
-                    top_sheen_cr,
-                    Color32::from_rgba_unmultiplied(255, 255, 255, if dark { 28 } else { 52 }),
-                );
-            }
             return;
         }
 
         let bg = Self::tile_accent(&shortcut.name);
         painter.rect_filled(rect, cr, bg);
-        if liquid_glass {
-            let sheen = Rect::from_min_max(
-                rect.min,
-                Pos2::new(rect.max.x, rect.min.y + rect.height() * 0.40),
-            );
-            painter.rect_filled(
-                sheen,
-                top_sheen_cr,
-                Color32::from_rgba_unmultiplied(255, 255, 255, 34),
-            );
-        }
         painter.rect_stroke(
             rect,
             cr,
@@ -721,25 +701,22 @@ impl DeskFoldersApp {
                     let mut begin_drag = false;
 
                     egui::CentralPanel::default()
-                        .frame(Frame::NONE.fill(fill))
+                        .frame(Frame::NONE.fill(Color32::TRANSPARENT))
                         .show(widget_ctx, |ui| {
                             let full_rect = Self::snap_rect(ui.available_rect_before_wrap());
                             let cr = CornerRadius::same(corner_r);
+                            ui.painter().rect_filled(full_rect, cr, fill);
                             if liquid_glass {
-                                let sheen = Rect::from_min_max(
-                                    full_rect.min,
-                                    Pos2::new(full_rect.max.x, full_rect.min.y + full_rect.height() * 0.34),
-                                );
-                                let top_cr = CornerRadius {
-                                    nw: corner_r,
-                                    ne: corner_r,
-                                    sw: 0,
-                                    se: 0,
-                                };
-                                ui.painter().rect_filled(
-                                    sheen,
-                                    top_cr,
-                                    Color32::from_rgba_unmultiplied(255, 255, 255, if dark { 20 } else { 62 }),
+                                let inner = full_rect.shrink(1.0);
+                                let inner_cr = CornerRadius::same(corner_r.saturating_sub(1));
+                                ui.painter().rect_stroke(
+                                    inner,
+                                    inner_cr,
+                                    Stroke::new(
+                                        0.75,
+                                        Color32::from_rgba_unmultiplied(255, 255, 255, if dark { 38 } else { 150 }),
+                                    ),
+                                    StrokeKind::Inside,
                                 );
                             }
                             ui.painter().rect_stroke(full_rect, cr, stroke, StrokeKind::Inside);
@@ -951,6 +928,7 @@ impl DeskFoldersApp {
                 corner_r,
                 liquid_glass,
                 dark,
+                self.active_drag.is_some(),
             );
             if self.bring_widgets_front && all_handled {
                 self.bring_widgets_front = false;
@@ -1197,7 +1175,7 @@ impl eframe::App for DeskFoldersApp {
                             ui.horizontal(|ui| {
                                 ui.label(
                                     RichText::new("Прозрачность")
-                                        .font(Self::bold_font(13.0))
+                                        .font(Self::regular_font(13.0))
                                         .color(text_main),
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1219,7 +1197,7 @@ impl eframe::App for DeskFoldersApp {
                             ui.horizontal(|ui| {
                                 ui.label(
                                     RichText::new("Скругление")
-                                        .font(Self::bold_font(13.0))
+                                        .font(Self::regular_font(13.0))
                                         .color(text_main),
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1244,7 +1222,7 @@ impl eframe::App for DeskFoldersApp {
                             ui.horizontal(|ui| {
                                 ui.label(
                                     RichText::new("Шаг сетки")
-                                        .font(Self::bold_font(13.0))
+                                        .font(Self::regular_font(13.0))
                                         .color(text_main),
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1281,83 +1259,31 @@ impl eframe::App for DeskFoldersApp {
                                 let _ = self.persist();
                             }
 
-                            ui.add_space(12.0);
-                            if ui
-                                .checkbox(
-                                    &mut self.config.liquid_glass,
-                                    RichText::new("Жидкое стекло")
-                                        .font(Self::bold_font(13.0))
-                                        .color(text_main),
-                                )
-                                .changed()
-                            {
-                                let _ = self.persist();
-                            }
-                            ui.label(
-                                RichText::new("Настоящее размытие Windows (Acrylic) и блики на папках и иконках.")
-                                    .font(Self::regular_font(11.0))
-                                    .color(text_dim),
-                            );
-
-                            ui.add_space(10.0);
-                            if ui
-                                .checkbox(
-                                    &mut self.config.show_app_labels,
-                                    RichText::new("Подписи приложений")
-                                        .font(Self::bold_font(13.0))
-                                        .color(text_main),
-                                )
-                                .changed()
-                            {
-                                let _ = self.persist();
-                            }
-                            if self.config.show_app_labels {
-                                ui.add_space(4.0);
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new("Размер подписи")
-                                            .font(Self::bold_font(12.5))
-                                            .color(text_main),
-                                    );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{:.0} px",
-                                                self.config.app_label_size
-                                            ))
-                                            .font(Self::regular_font(12.0))
-                                            .color(text_dim),
-                                        );
-                                    });
-                                });
-                                let mut lsz = self.config.app_label_size.clamp(8.0, 16.0);
-                                ui.add(egui::Slider::new(&mut lsz, 8.0..=16.0).step_by(0.5).show_value(false));
-                                if (lsz - self.config.app_label_size).abs() > 0.05 {
-                                    self.config.app_label_size = lsz;
-                                    self.geometry_dirty = true;
-                                }
-                            }
-
-                            ui.add_space(10.0);
-                            if ui
-                                .checkbox(
-                                    &mut self.config.keep_behind_windows,
-                                    RichText::new("Держать позади окон")
-                                        .font(Self::bold_font(13.0))
-                                        .color(text_main),
-                                )
-                                .changed()
-                            {
-                                let _ = self.persist();
-                            }
-                            ui.label(
-                                RichText::new("Не всплывают поверх браузера и игр даже при клике.")
-                                    .font(Self::regular_font(11.0))
-                                    .color(text_dim),
-                            );
                         });
 
-                    ui.add_space(16.0);
+                    ui.add_space(14.0);
+                    let custom_active = self.active_view == ActiveView::Customization;
+                    let custom_btn = egui::Button::new(
+                        RichText::new(if custom_active {
+                            "←  К папкам"
+                        } else {
+                            "Кастомизация"
+                        })
+                        .font(Self::regular_font(13.5))
+                        .color(if custom_active { primary_fg } else { text_main }),
+                    )
+                    .fill(if custom_active { primary_bg } else { card_bg })
+                    .stroke(Stroke::new(1.0, if custom_active { primary_bg } else { border }))
+                    .corner_radius(CornerRadius::same(10));
+                    if ui.add_sized([ui.available_width(), 36.0], custom_btn).clicked() {
+                        self.active_view = if custom_active {
+                            ActiveView::Folders
+                        } else {
+                            ActiveView::Customization
+                        };
+                    }
+
+                    ui.add_space(12.0);
                     ui.label(
                         RichText::new(&self.status)
                             .font(Self::regular_font(11.5))
@@ -1370,6 +1296,121 @@ impl eframe::App for DeskFoldersApp {
         egui::CentralPanel::default()
             .frame(Frame::NONE.fill(canvas_bg).inner_margin(Margin::symmetric(28, 24)))
             .show(ctx, |ui| {
+                if self.active_view == ActiveView::Customization {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Кастомизация")
+                                .font(Self::bold_font(26.0))
+                                .color(text_main),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let back_btn = egui::Button::new(
+                                RichText::new("←  К папкам")
+                                    .font(Self::regular_font(13.0))
+                                    .color(text_main),
+                            )
+                            .fill(card_bg)
+                            .stroke(Stroke::new(1.0, border))
+                            .corner_radius(CornerRadius::same(8));
+                            if ui.add_sized([112.0, 32.0], back_btn).clicked() {
+                                self.active_view = ActiveView::Folders;
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("Поведение и оформление виджетов на рабочем столе.")
+                            .font(Self::regular_font(13.0))
+                            .color(text_dim),
+                    );
+                    ui.add_space(20.0);
+
+                    Frame::NONE
+                        .fill(card_bg)
+                        .stroke(Stroke::new(1.0, border))
+                        .corner_radius(CornerRadius::same(16))
+                        .inner_margin(Margin::symmetric(20, 18))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width().min(560.0));
+
+                            if ui
+                                .checkbox(
+                                    &mut self.config.liquid_glass,
+                                    RichText::new("Жидкое стекло")
+                                        .font(Self::regular_font(14.0))
+                                        .color(text_main),
+                                )
+                                .changed()
+                            {
+                                let _ = self.persist();
+                            }
+                            ui.label(
+                                RichText::new("Плавное размытие Windows (Blur Behind) и мягкая стеклянная рамка без лагов при перетаскивании.")
+                                    .font(Self::regular_font(12.0))
+                                    .color(text_dim),
+                            );
+
+                            ui.add_space(16.0);
+                            if ui
+                                .checkbox(
+                                    &mut self.config.show_app_labels,
+                                    RichText::new("Подписи приложений")
+                                        .font(Self::regular_font(14.0))
+                                        .color(text_main),
+                                )
+                                .changed()
+                            {
+                                let _ = self.persist();
+                            }
+                            ui.label(
+                                RichText::new("Показывать названия программ прямо под иконками внутри виджета.")
+                                    .font(Self::regular_font(12.0))
+                                    .color(text_dim),
+                            );
+                            if self.config.show_app_labels {
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("Размер подписи")
+                                            .font(Self::regular_font(13.0))
+                                            .color(text_main),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(
+                                            RichText::new(format!("{:.0} px", self.config.app_label_size))
+                                                .font(Self::regular_font(12.5))
+                                                .color(text_dim),
+                                        );
+                                    });
+                                });
+                                let mut lsz = self.config.app_label_size.clamp(8.0, 16.0);
+                                ui.add(egui::Slider::new(&mut lsz, 8.0..=16.0).step_by(0.5).show_value(false));
+                                if (lsz - self.config.app_label_size).abs() > 0.05 {
+                                    self.config.app_label_size = lsz;
+                                    self.geometry_dirty = true;
+                                }
+                            }
+
+                            ui.add_space(16.0);
+                            if ui
+                                .checkbox(
+                                    &mut self.config.keep_behind_windows,
+                                    RichText::new("Держать позади окон")
+                                        .font(Self::regular_font(14.0))
+                                        .color(text_main),
+                                )
+                                .changed()
+                            {
+                                let _ = self.persist();
+                            }
+                            ui.label(
+                                RichText::new("Виджеты не всплывают поверх браузера и игр даже при клике.")
+                                    .font(Self::regular_font(12.0))
+                                    .color(text_dim),
+                            );
+                        });
+                } else {
+
                 // Top header row
                 ui.horizontal(|ui| {
                     ui.label(
@@ -1732,6 +1773,7 @@ impl eframe::App for DeskFoldersApp {
                         self.confirm_delete_id = None;
                     }
                     let _ = self.persist();
+                }
                 }
             });
 

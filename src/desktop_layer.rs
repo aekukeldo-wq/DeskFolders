@@ -157,7 +157,7 @@ const WS_EX_NOACTIVATE: isize = 0x0800_0000;
 
 const WCA_ACCENT_POLICY: u32 = 19;
 const ACCENT_DISABLED: i32 = 0;
-const ACCENT_ENABLE_ACRYLICBLURBEHIND: i32 = 4;
+const ACCENT_ENABLE_BLURBEHIND: i32 = 3;
 
 #[repr(C)]
 struct AccentPolicy {
@@ -692,7 +692,7 @@ unsafe fn apply_liquid_glass(hwnd: Hwnd, enabled: bool, dark: bool, alpha: u8) {
     };
     let mut policy = AccentPolicy {
         accent_state: if enabled {
-            ACCENT_ENABLE_ACRYLICBLURBEHIND
+            ACCENT_ENABLE_BLURBEHIND
         } else {
             ACCENT_DISABLED
         },
@@ -725,6 +725,7 @@ struct StyleRequest {
     corner_radius: u8,
     liquid_glass: bool,
     dark: bool,
+    appearance_changed: bool,
     prev_shapes: HashMap<String, AppliedShape>,
     new_shapes: HashMap<String, AppliedShape>,
 }
@@ -849,7 +850,9 @@ unsafe extern "system" fn configure_matching(hwnd: Hwnd, data: Lparam) -> Bool {
         }
         s
     };
-    apply_liquid_glass(hwnd, request.liquid_glass, request.dark, request.alpha);
+    if request.appearance_changed || style_changed {
+        apply_liquid_glass(hwnd, request.liquid_glass, request.dark, request.alpha);
+    }
     request.new_shapes.insert(title.clone(), shape);
 
     let frame_flag = if style_changed { SWP_FRAMECHANGED } else { 0 };
@@ -910,8 +913,9 @@ pub fn sync_widget_windows(
     corner_radius: u8,
     liquid_glass: bool,
     dark: bool,
+    is_dragging: bool,
 ) -> bool {
-    if widget_ids.is_empty() {
+    if widget_ids.is_empty() || is_dragging {
         return true;
     }
     let now = Instant::now();
@@ -990,6 +994,7 @@ pub fn sync_widget_windows(
         corner_radius,
         liquid_glass,
         dark,
+        appearance_changed: appearance_changed || mode_changed,
         prev_shapes,
         new_shapes: HashMap::new(),
     };
