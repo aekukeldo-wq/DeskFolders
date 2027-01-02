@@ -146,6 +146,10 @@ fn default_corner_radius() -> u8 {
     DEFAULT_CORNER_RADIUS
 }
 
+fn default_app_label_size() -> f32 {
+    10.5
+}
+
 impl Folder {
     pub fn new(name: impl Into<String>, x: f32, y: f32) -> Self {
         Self {
@@ -186,6 +190,12 @@ pub struct AppConfig {
     pub transparency_pct: u8,
     #[serde(default = "default_corner_radius")]
     pub corner_radius: u8,
+    #[serde(default)]
+    pub liquid_glass: bool,
+    #[serde(default)]
+    pub show_app_labels: bool,
+    #[serde(default = "default_app_label_size")]
+    pub app_label_size: f32,
     pub folders: Vec<Folder>,
 }
 
@@ -205,6 +215,9 @@ impl Default for AppConfig {
             keep_behind_windows: false,
             transparency_pct: DEFAULT_TRANSPARENCY_PCT,
             corner_radius: DEFAULT_CORNER_RADIUS,
+            liquid_glass: false,
+            show_app_labels: false,
+            app_label_size: 10.5,
             folders: vec![
                 Folder::new("Игры", 48.0, 48.0),
                 Folder::new("Монтаж", 216.0, 48.0),
@@ -244,6 +257,10 @@ fn normalize_config(mut config: AppConfig) -> AppConfig {
     config.grid_step = snap_grid_preset(config.grid_step);
     config.transparency_pct = config.transparency_pct.clamp(0, 100);
     config.corner_radius = config.corner_radius.clamp(8, 36);
+    if !config.app_label_size.is_finite() {
+        config.app_label_size = 10.5;
+    }
+    config.app_label_size = config.app_label_size.clamp(8.0, 16.0);
     for folder in &mut config.folders {
         if !folder.x.is_finite() || folder.x < -10_000.0 || folder.x > 100_000.0 {
             folder.x = 48.0;

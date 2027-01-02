@@ -153,6 +153,26 @@ const WS_DLGFRAME: isize = 0x0040_0000;
 const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
 const WS_EX_APPWINDOW: isize = 0x0004_0000;
 const WS_EX_LAYERED: isize = 0x0008_0000;
+const WS_EX_NOACTIVATE: isize = 0x0800_0000;
+
+const WCA_ACCENT_POLICY: u32 = 19;
+const ACCENT_DISABLED: i32 = 0;
+const ACCENT_ENABLE_ACRYLICBLURBEHIND: i32 = 4;
+
+#[repr(C)]
+struct AccentPolicy {
+    accent_state: i32,
+    accent_flags: u32,
+    gradient_color: u32,
+    animation_id: u32,
+}
+
+#[repr(C)]
+struct WindowCompositionAttribData {
+    attribute: u32,
+    data: *mut c_void,
+    size_of_data: usize,
+}
 const LWA_ALPHA: u32 = 0x0000_0002;
 
 const SWP_NOSIZE: u32 = 0x0001;
@@ -212,6 +232,13 @@ extern "system" {
     fn ReleaseDC(hwnd: Hwnd, hdc: Hdc) -> i32;
     fn GetCursorPos(pt: *mut WinPoint) -> Bool;
     fn GetAsyncKeyState(v_key: i32) -> i16;
+    fn GetForegroundWindow() -> Hwnd;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetModuleHandleW(lp_module_name: *const u16) -> *mut c_void;
+    fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const u8) -> *mut c_void;
 }
 
 #[link(name = "gdi32")]
@@ -585,6 +612,50 @@ pub fn set_window_pos_px(widget_id: &str, x: i32, y: i32) {
     }
 }
 
+/// Enables real Windows compositor acrylic blur-behind (SetWindowCompositionAttribute).
+unsafe fn apply_liquid_glass(hwnd: Hwnd, enabled: bool, dark: bool) {
+    type SetWcaFn = unsafe extern "system" fn(Hwnd, *mut WindowCompositionAttribData) -> Bool;
+    static SET_WCA: OnceLock<Option<SetWcaFn>> = OnceLock::new();
+    let func = SET_WCA.get_or_init(|| {
+        let mod_name = wide("user32.dll");
+        let hmod = GetModuleHandleW(mod_name.as_ptr());
+        if hmod.is_null() {
+            return None;
+        }
+        let proc = GetProcAddress(hmod, b"SetWindowCompositionAttribute\0".as_ptr());
+        if proc.is_null() {
+            None
+        } else {
+            Some(std::mem::transmute::<*mut c_void, SetWcaFn>(proc))
+        }
+    });
+    let Some(set_wca) = *func else {
+        return;
+    };
+    // ABGR tint color (alpha in high byte).
+    let gradient_color: u32 = if dark {
+        0x78_1C_1C_20
+    } else {
+        0x88_F4_F4_F7
+    };
+    let mut policy = AccentPolicy {
+        accent_state: if enabled {
+            ACCENT_ENABLE_ACRYLICBLURBEHIND
+        } else {
+            ACCENT_DISABLED
+        },
+        accent_flags: 2,
+        gradient_color,
+        animation_id: 0,
+    };
+    let mut data = WindowCompositionAttribData {
+        attribute: WCA_ACCENT_POLICY,
+        data: &mut policy as *mut AccentPolicy as *mut c_void,
+        size_of_data: std::mem::size_of::<AccentPolicy>(),
+    };
+    let _ = set_wca(hwnd, &mut data);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct AppliedShape {
     hwnd: usize,
@@ -600,6 +671,8 @@ struct StyleRequest {
     bring_to_front: bool,
     alpha: u8,
     corner_radius: u8,
+    liquid_glass: bool,
+    dark: bool,
     prev_shapes: HashMap<String, AppliedShape>,
     new_shapes: HashMap<String, AppliedShape>,
 }
@@ -679,6 +752,12 @@ unsafe extern "system" fn configure_matching(hwnd: Hwnd, data: Lparam) -> Bool {
     } else {
         desired &= !WS_EX_LAYERED;
     }
+    // WS_EX_NOACTIVATE keeps "Keep behind windows" from jumping above browsers/games on click!
+    if request.keep_behind {
+        desired |= WS_EX_NOACTIVATE;
+    } else {
+        desired &= !WS_EX_NOACTIVATE;
+    }
     let style_changed = base_style_changed || desired != ex_style;
     if desired != ex_style {
         let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired);
@@ -712,6 +791,7 @@ unsafe extern "system" fn configure_matching(hwnd: Hwnd, data: Lparam) -> Bool {
         }
         s
     };
+    apply_liquid_glass(hwnd, request.liquid_glass, request.dark);
     request.new_shapes.insert(title.clone(), shape);
 
     let frame_flag = if style_changed { SWP_FRAMECHANGED } else { 0 };
@@ -757,6 +837,8 @@ struct WindowState {
     last_keep_behind: bool,
     last_alpha: u8,
     last_corner_radius: u8,
+    last_liquid_glass: bool,
+    last_dark: bool,
     shapes: HashMap<String, AppliedShape>,
 }
 
@@ -768,6 +850,8 @@ pub fn sync_widget_windows(
     force_bring_to_front: bool,
     alpha: u8,
     corner_radius: u8,
+    liquid_glass: bool,
+    dark: bool,
 ) -> bool {
     if widget_ids.is_empty() {
         return true;
@@ -779,6 +863,8 @@ pub fn sync_widget_windows(
             last_keep_behind: false,
             last_alpha: 0,
             last_corner_radius: 0,
+            last_liquid_glass: false,
+            last_dark: true,
             shapes: HashMap::new(),
         })
     });
@@ -794,7 +880,10 @@ pub fn sync_widget_windows(
     state.shapes.retain(|title, _| live_titles.contains(title));
 
     let mode_changed = state.last_keep_behind != keep_behind;
-    let appearance_changed = state.last_alpha != alpha || state.last_corner_radius != corner_radius;
+    let appearance_changed = state.last_alpha != alpha
+        || state.last_corner_radius != corner_radius
+        || state.last_liquid_glass != liquid_glass
+        || state.last_dark != dark;
 
     let mut targets = HashSet::with_capacity(widget_ids.len());
     for title in &live_titles {
@@ -810,7 +899,8 @@ pub fn sync_widget_windows(
             } else {
                 false
             };
-            if force_bring_to_front || mode_changed || appearance_changed || !is_valid || resized {
+            let stole_focus = keep_behind && is_valid && unsafe { GetForegroundWindow() == hwnd };
+            if force_bring_to_front || mode_changed || appearance_changed || !is_valid || resized || stole_focus {
                 targets.insert(title.clone());
             }
         } else {
@@ -837,6 +927,8 @@ pub fn sync_widget_windows(
         bring_to_front: force_bring_to_front,
         alpha,
         corner_radius,
+        liquid_glass,
+        dark,
         prev_shapes,
         new_shapes: HashMap::new(),
     };
@@ -846,6 +938,8 @@ pub fn sync_widget_windows(
     state.last_keep_behind = keep_behind;
     state.last_alpha = alpha;
     state.last_corner_radius = corner_radius;
+    state.last_liquid_glass = liquid_glass;
+    state.last_dark = dark;
     state.last_scan = Some(now);
     state.shapes.extend(request.new_shapes);
     request.titles.is_empty()
