@@ -1,6 +1,6 @@
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
-use std::{fs, path::PathBuf};
+use std::{fs, io::Read, path::PathBuf};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -253,7 +253,31 @@ fn config_path() -> Option<PathBuf> {
         .map(|p| p.config_dir().join("settings.json"))
 }
 
+const MAX_CONFIG_BYTES: u64 = 5 * 1024 * 1024;
+const MAX_FOLDERS: usize = 64;
+const MAX_SHORTCUTS_PER_FOLDER: usize = 64;
+
+fn read_bounded_string(path: &std::path::Path) -> Result<String, std::io::Error> {
+    let file = fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    if len > MAX_CONFIG_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "Файл настроек превышает лимит {} МБ",
+                MAX_CONFIG_BYTES / (1024 * 1024)
+            ),
+        ));
+    }
+    let mut contents = String::with_capacity(len.min(MAX_CONFIG_BYTES) as usize);
+    file.take(MAX_CONFIG_BYTES).read_to_string(&mut contents)?;
+    Ok(contents)
+}
+
 fn normalize_config(mut config: AppConfig) -> AppConfig {
+    if config.folders.len() > MAX_FOLDERS {
+        config.folders.truncate(MAX_FOLDERS);
+    }
     config.grid_step = snap_grid_preset(config.grid_step);
     config.transparency_pct = config.transparency_pct.clamp(0, 100);
     config.corner_radius = config.corner_radius.clamp(8, 36);
@@ -262,6 +286,9 @@ fn normalize_config(mut config: AppConfig) -> AppConfig {
     }
     config.app_label_size = config.app_label_size.clamp(8.0, 16.0);
     for folder in &mut config.folders {
+        if folder.shortcuts.len() > MAX_SHORTCUTS_PER_FOLDER {
+            folder.shortcuts.truncate(MAX_SHORTCUTS_PER_FOLDER);
+        }
         if !folder.x.is_finite() || folder.x < -10_000.0 || folder.x > 100_000.0 {
             folder.x = 48.0;
         }
@@ -283,11 +310,11 @@ pub fn load_config() -> Result<AppConfig, String> {
         return Err("Не удалось определить каталог настроек".into());
     };
     let backup = path.with_extension("json.bak");
-    let loaded = match fs::read_to_string(&path) {
+    let loaded = match read_bounded_string(&path) {
         Ok(contents) => match serde_json::from_str(&contents) {
             Ok(config) => config,
             Err(primary_error) => {
-                let backup_contents = fs::read_to_string(&backup)
+                let backup_contents = read_bounded_string(&backup)
                     .map_err(|_| format!("{} ({})", primary_error, path.display()))?;
                 serde_json::from_str(&backup_contents).map_err(|backup_error| {
                     format!("Основной файл: {primary_error}; резервный файл: {backup_error}")
@@ -296,7 +323,7 @@ pub fn load_config() -> Result<AppConfig, String> {
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             if backup.exists() {
-                let contents = fs::read_to_string(&backup)
+                let contents = read_bounded_string(&backup)
                     .map_err(|e| format!("{} ({})", e, backup.display()))?;
                 serde_json::from_str(&contents)
                     .map_err(|e| format!("{} ({})", e, backup.display()))?

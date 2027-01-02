@@ -233,12 +233,14 @@ extern "system" {
     fn GetCursorPos(pt: *mut WinPoint) -> Bool;
     fn GetAsyncKeyState(v_key: i32) -> i16;
     fn GetForegroundWindow() -> Hwnd;
+    fn GetWindowThreadProcessId(hwnd: Hwnd, lpdw_process_id: *mut u32) -> u32;
 }
 
 #[link(name = "kernel32")]
 extern "system" {
     fn GetModuleHandleW(lp_module_name: *const u16) -> *mut c_void;
     fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const u8) -> *mut c_void;
+    fn GetCurrentProcessId() -> u32;
 }
 
 #[link(name = "gdi32")]
@@ -402,29 +404,70 @@ unsafe fn hicon_to_rgba(h_icon: Hicon) -> Option<(usize, usize, Vec<u8>)> {
         0
     };
 
+    // BGRA -> RGBA and detect whether the icon carries a 32-bit alpha channel.
+    let mut any_alpha = false;
+    if lines != 0 {
+        for px in pixels.chunks_exact_mut(4) {
+            px.swap(0, 2);
+            if px[3] != 0 {
+                any_alpha = true;
+            }
+        }
+        // Fallback to the 1-bit AND mask for legacy icons so backgrounds stay transparent.
+        if !any_alpha && !hdc.is_null() && !info.hbm_mask.is_null() {
+            let mut mask_pixels = vec![0u8; w * h * 4];
+            let mut mask_bmi = BitmapInfo::default();
+            mask_bmi.bmi_header = BitmapInfoHeader {
+                bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                bi_width: w as i32,
+                bi_height: -(h as i32),
+                bi_planes: 1,
+                bi_bit_count: 32,
+                bi_compression: BI_RGB,
+                bi_size_image: (w * h * 4) as u32,
+                ..Default::default()
+            };
+            let mask_lines = GetDIBits(
+                hdc,
+                info.hbm_mask,
+                0,
+                h as u32,
+                mask_pixels.as_mut_ptr() as *mut c_void,
+                &mut mask_bmi,
+                DIB_RGB_COLORS,
+            );
+            if mask_lines != 0 {
+                for (px, mpx) in pixels.chunks_exact_mut(4).zip(mask_pixels.chunks_exact(4)) {
+                    // White in AND mask means transparent; black means opaque.
+                    px[3] = if mpx[0] > 127 && mpx[1] > 127 && mpx[2] > 127 {
+                        0
+                    } else {
+                        255
+                    };
+                }
+            } else {
+                for px in pixels.chunks_exact_mut(4) {
+                    px[3] = 255;
+                }
+            }
+        } else if !any_alpha {
+            for px in pixels.chunks_exact_mut(4) {
+                px[3] = 255;
+            }
+        }
+    }
+
     if !hdc.is_null() {
         let _ = ReleaseDC(std::ptr::null_mut(), hdc);
     }
-    let _ = DeleteObject(info.hbm_mask);
+    if !info.hbm_mask.is_null() {
+        let _ = DeleteObject(info.hbm_mask);
+    }
     let _ = DeleteObject(info.hbm_color);
     let _ = DestroyIcon(h_icon);
 
     if lines == 0 {
         return None;
-    }
-
-    // BGRA -> RGBA and guard against all-zero alpha on legacy icons.
-    let mut any_alpha = false;
-    for px in pixels.chunks_exact_mut(4) {
-        px.swap(0, 2);
-        if px[3] != 0 {
-            any_alpha = true;
-        }
-    }
-    if !any_alpha {
-        for px in pixels.chunks_exact_mut(4) {
-            px[3] = 255;
-        }
     }
 
     Some((w, h, pixels))
@@ -466,8 +509,8 @@ fn crop_transparent_bounds(w: usize, h: usize, pixels: Vec<u8>) -> (usize, usize
 
     let cw = max_x - min_x + 1;
     let ch = max_y - min_y + 1;
-    // Only crop if the icon is padded substantially (e.g. a 32x32/48x48 icon placed in a 256x256 box).
-    if cw >= (w * 7) / 10 && ch >= (h * 7) / 10 {
+    // Avoid blowing up tiny specks or over-cropping already well-sized icons.
+    if cw < 8 || ch < 8 || (cw >= (w * 7) / 10 && ch >= (h * 7) / 10) {
         return (w, h, pixels);
     }
 
@@ -492,10 +535,18 @@ unsafe fn extract_icon_from_imagelist(icon_index: i32, shil_size: i32) -> Option
     }
 
     let vtable = *(obj as *mut *const usize);
+    if vtable.is_null() {
+        return None;
+    }
+    let raw_get_icon = *vtable.add(10);
+    let raw_release = *vtable.add(2);
+    if raw_get_icon == 0 || raw_release == 0 {
+        return None;
+    }
     let get_icon: extern "system" fn(*mut c_void, i32, u32, *mut Hicon) -> i32 =
-        std::mem::transmute(*vtable.add(10));
+        std::mem::transmute(raw_get_icon);
     let release: extern "system" fn(*mut c_void) -> u32 =
-        std::mem::transmute(*vtable.add(2));
+        std::mem::transmute(raw_release);
 
     let mut h_icon: Hicon = std::ptr::null_mut();
     let icon_hr = get_icon(obj, icon_index, ILD_TRANSPARENT, &mut h_icon);
@@ -613,7 +664,7 @@ pub fn set_window_pos_px(widget_id: &str, x: i32, y: i32) {
 }
 
 /// Enables real Windows compositor acrylic blur-behind (SetWindowCompositionAttribute).
-unsafe fn apply_liquid_glass(hwnd: Hwnd, enabled: bool, dark: bool) {
+unsafe fn apply_liquid_glass(hwnd: Hwnd, enabled: bool, dark: bool, alpha: u8) {
     type SetWcaFn = unsafe extern "system" fn(Hwnd, *mut WindowCompositionAttribData) -> Bool;
     static SET_WCA: OnceLock<Option<SetWcaFn>> = OnceLock::new();
     let func = SET_WCA.get_or_init(|| {
@@ -632,11 +683,12 @@ unsafe fn apply_liquid_glass(hwnd: Hwnd, enabled: bool, dark: bool) {
     let Some(set_wca) = *func else {
         return;
     };
-    // ABGR tint color (alpha in high byte).
+    // Map user transparency into the ABGR tint alpha byte so Acrylic stays legible & artifact-free.
+    let tint_a = (alpha as u32).clamp(0x38, 0xCC);
     let gradient_color: u32 = if dark {
-        0x78_1C_1C_20
+        (tint_a << 24) | 0x20_1C_1C
     } else {
-        0x88_F4_F4_F7
+        (tint_a << 24) | 0xF7_F4_F4
     };
     let mut policy = AccentPolicy {
         accent_state: if enabled {
@@ -709,8 +761,8 @@ unsafe fn apply_round_region_and_alpha(
         let dpi = GetDpiForWindow(hwnd).max(96) as f32;
         let ellipse = ((corner_radius as f32 * dpi / 96.0) * 2.0).round() as i32;
         let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, ellipse, ellipse);
-        if !rgn.is_null() {
-            let _ = SetWindowRgn(hwnd, rgn, 1);
+        if !rgn.is_null() && SetWindowRgn(hwnd, rgn, 1) == 0 {
+            let _ = DeleteObject(rgn);
         }
     }
 
@@ -732,6 +784,12 @@ unsafe extern "system" fn configure_matching(hwnd: Hwnd, data: Lparam) -> Bool {
     if !request.titles.contains(&title) {
         return 1;
     }
+    // Never touch windows belonging to other processes that happen to share a title.
+    let mut win_pid: u32 = 0;
+    let _ = GetWindowThreadProcessId(hwnd, &mut win_pid);
+    if win_pid != GetCurrentProcessId() {
+        return 1;
+    }
 
     // Strip caption/sysmenu/borders and use true WS_POPUP so Windows never flashes a titlebar or X button.
     let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
@@ -745,7 +803,7 @@ unsafe extern "system" fn configure_matching(hwnd: Hwnd, data: Lparam) -> Bool {
 
     let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     // Only apply WS_EX_LAYERED when actually translucent (keeps crisp ClearType text at 0% transparency).
-    let wants_layered = request.alpha < 255;
+    let wants_layered = request.alpha < 255 && !request.liquid_glass;
     let mut desired = (ex_style | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW;
     if wants_layered {
         desired |= WS_EX_LAYERED;
@@ -785,13 +843,13 @@ unsafe extern "system" fn configure_matching(hwnd: Hwnd, data: Lparam) -> Bool {
             let dpi = GetDpiForWindow(hwnd).max(96) as f32;
             let ellipse = ((request.corner_radius as f32 * dpi / 96.0) * 2.0).round() as i32;
             let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, ellipse, ellipse);
-            if !rgn.is_null() {
-                let _ = SetWindowRgn(hwnd, rgn, 1);
+            if !rgn.is_null() && SetWindowRgn(hwnd, rgn, 1) == 0 {
+                let _ = DeleteObject(rgn);
             }
         }
         s
     };
-    apply_liquid_glass(hwnd, request.liquid_glass, request.dark);
+    apply_liquid_glass(hwnd, request.liquid_glass, request.dark, request.alpha);
     request.new_shapes.insert(title.clone(), shape);
 
     let frame_flag = if style_changed { SWP_FRAMECHANGED } else { 0 };
@@ -886,6 +944,7 @@ pub fn sync_widget_windows(
         || state.last_dark != dark;
 
     let mut targets = HashSet::with_capacity(widget_ids.len());
+    let mut urgent = force_bring_to_front || mode_changed || appearance_changed;
     for title in &live_titles {
         if let Some(shape) = state.shapes.get(title) {
             let hwnd = shape.hwnd as Hwnd;
@@ -900,6 +959,9 @@ pub fn sync_widget_windows(
                 false
             };
             let stole_focus = keep_behind && is_valid && unsafe { GetForegroundWindow() == hwnd };
+            if stole_focus {
+                urgent = true;
+            }
             if force_bring_to_front || mode_changed || appearance_changed || !is_valid || resized || stole_focus {
                 targets.insert(title.clone());
             }
@@ -911,8 +973,7 @@ pub fn sync_widget_windows(
     if targets.is_empty() {
         return true;
     }
-    if !mode_changed
-        && !appearance_changed
+    if !urgent
         && state
             .last_scan
             .is_some_and(|last| now.duration_since(last) < CONFIG_RETRY_INTERVAL)
@@ -935,26 +996,43 @@ pub fn sync_widget_windows(
     unsafe {
         let _ = EnumWindows(Some(configure_matching), &mut request as *mut StyleRequest as Lparam);
     }
-    state.last_keep_behind = keep_behind;
-    state.last_alpha = alpha;
-    state.last_corner_radius = corner_radius;
-    state.last_liquid_glass = liquid_glass;
-    state.last_dark = dark;
+    let all_found = request.titles.is_empty();
+    if all_found {
+        state.last_keep_behind = keep_behind;
+        state.last_alpha = alpha;
+        state.last_corner_radius = corner_radius;
+        state.last_liquid_glass = liquid_glass;
+        state.last_dark = dark;
+    }
     state.last_scan = Some(now);
     state.shapes.extend(request.new_shapes);
-    request.titles.is_empty()
+    all_found
 }
 
 pub fn launch_path(path: &std::path::Path) -> Result<(), String> {
+    let raw = path.to_string_lossy();
+    if raw.starts_with("\\\\") || raw.starts_with("//") {
+        return Err("Сетевые UNC-пути заблокированы в целях безопасности".to_owned());
+    }
+    if !path.exists() {
+        return Err("Файл или папка больше не существуют".to_owned());
+    }
     let operation = wide("open");
     let file = wide_os(path.as_os_str());
+    let parent_wide = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| wide_os(p.as_os_str()));
+    let dir_ptr = parent_wide
+        .as_ref()
+        .map_or(std::ptr::null(), |v| v.as_ptr());
     let result = unsafe {
         ShellExecuteW(
             std::ptr::null_mut(),
             operation.as_ptr(),
             file.as_ptr(),
             std::ptr::null(),
-            std::ptr::null(),
+            dir_ptr,
             1,
         )
     } as isize;
