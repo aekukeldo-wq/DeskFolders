@@ -200,6 +200,22 @@ const CONFIG_RETRY_INTERVAL: Duration = Duration::from_millis(200);
 const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as i32 as isize;
 const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
 
+const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+const DWMWCP_ROUND: i32 = 2;
+const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+const DWMSBT_TRANSIENTWINDOW: i32 = 3; // Real Win11 Acrylic backdrop
+const DWMSBT_NONE: i32 = 1;
+
+#[link(name = "dwmapi")]
+extern "system" {
+    fn DwmSetWindowAttribute(
+        hwnd: Hwnd,
+        dw_attribute: u32,
+        pv_attribute: *const c_void,
+        cb_attribute: u32,
+    ) -> i32;
+}
+
 #[link(name = "user32")]
 extern "system" {
     fn SetProcessDpiAwarenessContext(value: isize) -> Bool;
@@ -683,13 +699,28 @@ unsafe fn apply_liquid_glass(hwnd: Hwnd, enabled: bool, dark: bool, alpha: u8) {
     let Some(set_wca) = *func else {
         return;
     };
-    // Map user transparency into the ABGR tint alpha byte so Acrylic stays legible & artifact-free.
-    let tint_a = (alpha as u32).clamp(0x38, 0xCC);
-    let gradient_color: u32 = if dark {
-        (tint_a << 24) | 0x20_1C_1C
+    // Native Win11 hardware anti-aliased rounded corners (no jagged pixel stair-step).
+    let corner_pref: i32 = DWMWCP_ROUND;
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_WINDOW_CORNER_PREFERENCE,
+        &corner_pref as *const i32 as *const c_void,
+        std::mem::size_of::<i32>() as u32,
+    );
+
+    // Subtle real-glass tint (Apple Liquid Glass style: translucent so wallpaper breathes through!).
+    let slider_ratio = (alpha as f32 / 255.0).clamp(0.0, 1.0);
+    let tint_a: u32 = if dark {
+        (36.0 + slider_ratio * 58.0).round() as u32 // ~14%..37% smoked tint
     } else {
-        (tint_a << 24) | 0xF7_F4_F4
+        (22.0 + slider_ratio * 42.0).round() as u32 // ~9%..25% crystal tint (never solid white!)
     };
+    let gradient_color: u32 = if dark {
+        (tint_a << 24) | 0x1A_14_14 // ABGR dark smoked glass
+    } else {
+        (tint_a << 24) | 0xFF_FF_FF // ABGR pure clear frost
+    };
+
     let mut policy = AccentPolicy {
         accent_state: if enabled {
             ACCENT_ENABLE_BLURBEHIND
@@ -706,6 +737,19 @@ unsafe fn apply_liquid_glass(hwnd: Hwnd, enabled: bool, dark: bool, alpha: u8) {
         size_of_data: std::mem::size_of::<AccentPolicy>(),
     };
     let _ = set_wca(hwnd, &mut data);
+
+    // Also request official Win11 DWM backdrop when supported (harmless no-op on Win10).
+    let backdrop: i32 = if enabled {
+        DWMSBT_TRANSIENTWINDOW
+    } else {
+        DWMSBT_NONE
+    };
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_SYSTEMBACKDROP_TYPE,
+        &backdrop as *const i32 as *const c_void,
+        std::mem::size_of::<i32>() as u32,
+    );
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

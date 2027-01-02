@@ -681,18 +681,19 @@ impl DeskFoldersApp {
 
                     let (mut fill, mut stroke) = Self::card_colors(dark, hovering_files);
                     if liquid_glass {
+                        // True crystal translucency so the wallpaper & DWM blur shine straight through.
                         fill = if dark {
-                            Color32::from_rgba_unmultiplied(28, 28, 34, 145)
+                            Color32::from_rgba_unmultiplied(18, 18, 26, 68)
                         } else {
-                            Color32::from_rgba_unmultiplied(250, 250, 252, 160)
+                            Color32::from_rgba_unmultiplied(255, 255, 255, 42)
                         };
                         if !hovering_files {
                             stroke = Stroke::new(
-                                1.2,
+                                1.15,
                                 if dark {
-                                    Color32::from_rgba_unmultiplied(255, 255, 255, 80)
+                                    Color32::from_rgba_unmultiplied(255, 255, 255, 115)
                                 } else {
-                                    Color32::from_rgba_unmultiplied(255, 255, 255, 220)
+                                    Color32::from_rgba_unmultiplied(255, 255, 255, 190)
                                 },
                             );
                         }
@@ -809,11 +810,36 @@ impl DeskFoldersApp {
                                         }
                                     });
                                 } else {
+                                    let empty_fill = if liquid_glass {
+                                        if dark {
+                                            Color32::from_rgba_unmultiplied(255, 255, 255, 22)
+                                        } else {
+                                            Color32::from_rgba_unmultiplied(255, 255, 255, 52)
+                                        }
+                                    } else {
+                                        slot_bg
+                                    };
                                     ui.painter().rect_filled(
                                         tile_rect,
                                         CornerRadius::same(10),
-                                        slot_bg,
+                                        empty_fill,
                                     );
+                                    if liquid_glass {
+                                        ui.painter().rect_stroke(
+                                            tile_rect,
+                                            CornerRadius::same(10),
+                                            Stroke::new(
+                                                0.7,
+                                                Color32::from_rgba_unmultiplied(
+                                                    255,
+                                                    255,
+                                                    255,
+                                                    if dark { 45 } else { 105 },
+                                                ),
+                                            ),
+                                            StrokeKind::Inside,
+                                        );
+                                    }
                                 }
                             }
 
@@ -853,6 +879,19 @@ impl DeskFoldersApp {
                             } else {
                                 Self::short_label(&folder.name, max_chars)
                             };
+                            if liquid_glass {
+                                ui.painter().text(
+                                    label_pos + Vec2::new(0.0, 1.0),
+                                    Align2::CENTER_CENTER,
+                                    &title_text,
+                                    Self::regular_font(12.5),
+                                    if dark {
+                                        Color32::from_rgba_unmultiplied(0, 0, 0, 145)
+                                    } else {
+                                        Color32::from_rgba_unmultiplied(255, 255, 255, 165)
+                                    },
+                                );
+                            }
                             ui.painter().text(
                                 label_pos,
                                 Align2::CENTER_CENTER,
@@ -1000,6 +1039,10 @@ impl DeskFoldersApp {
 }
 
 impl eframe::App for DeskFoldersApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let dark = self.sync_theme(ctx);
 
